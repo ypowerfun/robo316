@@ -1,5 +1,6 @@
 """Adaptador Windows. As coordenadas são relativas ao retângulo de cada janela."""
 from contextlib import contextmanager
+from decimal import Decimal, InvalidOperation
 import ctypes
 import csv
 import io
@@ -18,10 +19,22 @@ OCR_CODE_FIELDS = {"cliente", "produto", "transportadora", "tipo_venda", "filial
 def read_ocr_field(field, text):
     if field not in OCR_CODE_FIELDS:
         return text
+    if field == "produto":
+        # A borda direita do edit publicado pode aparecer como colchete no OCR.
+        match = re.fullmatch(r"([0-9]+)[ \t]*\]", text)
+        if match:
+            return match[1]
     identifier = r"[0-9]+[A-Z]?" if field in ("filial", "filial_nf") else r"[0-9]+"
     # No GraphOn, o OCR às vezes lê um sinal depois do último caractere do código.
     match = re.fullmatch(rf"({identifier})[ \t]*[,.'’`]", text)
     return match[1] if match else text
+
+
+def quantity_matches(text, expected):
+    try:
+        return Decimal(text.replace(",", ".")) == Decimal(expected)
+    except InvalidOperation:
+        return False
 
 
 def customer_field_ocr(image, field, cfg):
@@ -51,7 +64,19 @@ def customer_field_ocr(image, field, cfg):
     bounds = ink.getbbox()
     if not bounds:
         return ""
-    line = ImageOps.expand(ImageOps.invert(ink.crop(bounds)), border=5, fill=255)
+    glyphs = ink.crop(bounds)
+    if field == "produto":
+        # O cursor de edição pisca ao lado dos dígitos e pode ser lido como 1.
+        # Remover somente um traço vertical que ultrapasse o texto nas duas pontas.
+        right = glyphs.width
+        while right and glyphs.crop((right-1, 0, right, glyphs.height)).getextrema()[0] == 255:
+            right -= 1
+        if 0 < right and 1 <= glyphs.width-right <= 2:
+            digits = glyphs.crop((0, 0, right, glyphs.height))
+            box = digits.getbbox()
+            if box and box[1] > 0 and box[3] < glyphs.height:
+                glyphs = digits.crop(box)
+    line = ImageOps.expand(ImageOps.invert(glyphs), border=5, fill=255)
     text = recognize(line.resize((line.width*3, line.height*3)), cfg, layout=7)
     return read_ocr_field(field, text.strip())
 
@@ -234,6 +259,10 @@ class FocusLost(RuntimeError):
     pass
 
 
+class FieldInterrupted(Exception):
+    """O foco voltou antes de concluir a edição do campo."""
+
+
 class ModalOpen(RuntimeError):
     pass
 
@@ -259,6 +288,11 @@ class Desktop:
         self.hwnd = self.pid = None
         self.other_selections = set()
         self.expected_screen = None
+        self.recovering_focus = False
+        self.editing_field = False
+        self.focus_wait_seconds = 0.0
+        self.order_number = None
+        self.order_tab = None
         self.freight_anchor = None
         self.customer_tax_ids = {}
         self.waiting = lambda label: None
@@ -276,6 +310,7 @@ class Desktop:
         start = time.monotonic()
         last, since, announced = None, start, False
         progress_at = start
+        waited = getattr(self, "focus_wait_seconds", 0.0)
         last_issue = ""
         while True:
             self.check()
@@ -289,6 +324,10 @@ class Desktop:
                 last_issue = str(exc)
                 value = None
             now = time.monotonic()
+            total_waited = getattr(self, "focus_wait_seconds", 0.0)
+            if total_waited != waited:
+                progress_at, since = now, now
+                waited = total_waited
             self.check()
             if value and (not stable or (value == last and now-since >= self.cfg.get("estabilidade", 0.45))):
                 return value
@@ -347,17 +386,61 @@ class Desktop:
             self.expected_screen = None
 
     def foreground(self):
+        try:
+            return self.active_window()
+        except FocusLost:
+            if self.recovering_focus:
+                raise
+        # Suspender a entrada, sem repetir a operação que provocou a troca.
+        window = self.hwnd
+        expected = self.order_number
+        message = f"retorno à 316, pedido {expected}" if expected else "retorno à janela vinculada da 316"
+        self.waiting(message)
+        def resumed():
+            if not self.gui.IsWindow(window):
+                raise RuntimeError("A janela vinculada da 316 foi fechada durante a espera.")
+            try:
+                active = self.active_window()
+                if active != window:
+                    if not expected and self.gui.GetWindow(active, 4) == window:
+                        return active  # O fluxo do diálogo confere a pergunta antes da ação.
+                    return False
+                if expected:
+                    if self.modal() or self.read("cabecalho", "pedido") != expected:
+                        return False
+                    if self.order_tab and not self.tab_ready(self.order_tab):
+                        return False
+                return active
+            except (FocusLost, ModalOpen):
+                return False
+        started = time.monotonic()
+        self.recovering_focus = True
+        try:
+            active = self.until(resumed, message, stable=True, timeout=0)
+        finally:
+            self.recovering_focus = False
+            self.focus_wait_seconds += time.monotonic() - started
+        if self.editing_field:
+            raise FieldInterrupted()
+        return active
+
+    def active_window(self):
         self.check()
         return self.checked_foreground(self.gui.GetForegroundWindow())
 
     def checked_foreground(self, h):
         if not h:
-            raise Loading("Transição entre janelas.")
-        if not self.matches_process(h) or h in self.other_selections:
             if self.expected_screen:
-                raise Loading("Aguardando a janela vinculada da 316 voltar ao primeiro plano.")
+                raise ActiveLoading("Transição entre janelas.")
+            raise FocusLost("Aguardando o foco da 316.")
+        title = self.gui.GetWindowText(h)
+        other_form = (not self.expected_screen and h != self.hwnd
+                      and re.match(r"^\s*\d{2,5}\s*[-–]", title))
+        if not self.matches_process(h) or h in self.other_selections or other_form:
+            if self.expected_screen:
+                raise ActiveLoading("Aguardando a janela vinculada da 316 voltar ao primeiro plano.")
             raise FocusLost("A rotina perdeu o foco. Execução interrompida.")
-        if loading_text(self.gui.GetWindowText(h)):
+        if loading_text(title):
             raise ActiveLoading("O WinThor informa carregamento.")
         if ctypes.windll.user32.IsHungAppWindow(ctypes.c_void_p(h)):
             raise Loading("Aguardando resposta do WinThor.")
@@ -433,6 +516,10 @@ class Desktop:
         image = self.grab(box)
         if field in ("filial", "filial_nf"):
             return branch_code_ocr(image, self.cfg)
+        if field == "produto":
+            code = customer_field_ocr(image, field, self.cfg)
+            if re.fullmatch(r"[0-9]+", code):
+                return code
         if field == "pedido":
             return order_number_ocr(image, self.cfg)
         if field == "contador":
@@ -544,14 +631,19 @@ class Desktop:
             raise Loading(f"Rótulo {label} da aba {screen} ainda não reconhecido. OCR: {captions}")
         return True
 
-    def click_field(self, screen, field):
+    def click_field(self, screen, field, *, verify=None):
         # Recalcular a posição a cada sondagem: a rotina pode mover-se ao abrir o cabeçalho.
         def target():
+            focus_time = self.focus_wait_seconds
+            if verify and not verify():
+                raise Loading("O produto ou a quantidade em tela diverge do item solicitado.")
             pos = self.center(self.box(screen, field))
             h = self.hwnd
             if self.foreground() != h:
                 raise Loading("Aguardando foco antes do clique.")
             control = self.control_at(pos, h)
+            if focus_time != self.focus_wait_seconds:
+                return False
             return pos if self.gui.IsWindowEnabled(h) and self.gui.IsWindowEnabled(control) else False
         pos = self.until(target, f"{screen} / {field} disponível para clique")
         self.check()
@@ -591,25 +683,34 @@ class Desktop:
     def type_character(self, char):
         self.native.character(char)
 
-    def write(self, screen, field, value, *, combo=False, numeric=False, commit_tab=False):
-        from decimal import Decimal, InvalidOperation
-        self.click_field(screen, field)
-        h = self.wait_input(screen, field)
-        self.press(h, "HOME")
-        if not combo:
-            self.press(h, "SHIFT+END")
-        for char in value:
-            if self.until(self.foreground, "janela durante o preenchimento") != h:
-                raise RuntimeError("O foco mudou durante o preenchimento.")
-            self.type_character(char)
-        self.pause()
-        if commit_tab:
-            # O GraphOn pode manter a seleção e o cursor desenhados no código
-            # até o WinThor validar a filial na saída do campo.
-            if self.wait_input(screen, field) != h:
-                raise RuntimeError(f"A janela mudou antes de confirmar {field}.")
-            self.press(h, "TAB")
+    def fill(self, screen, field, value, *, combo=False, commit=None):
+        while True:
+            self.editing_field = True
+            try:
+                self.click_field(screen, field)
+                h = self.wait_input(screen, field)
+                self.press(h, "HOME")
+                if not combo:
+                    self.press(h, "SHIFT+END")
+                for char in value:
+                    if self.until(self.foreground, "janela durante o preenchimento") != h:
+                        raise RuntimeError("A janela mudou durante o preenchimento.")
+                    self.type_character(char)
+                self.pause()
+                if commit:
+                    if self.wait_input(screen, field) != h:
+                        raise RuntimeError(f"A janela mudou antes de confirmar {field}.")
+                    self.press(h, commit)
+                break
+            except FieldInterrupted:
+                self.waiting(f"retomada do preenchimento de {field}")
+            finally:
+                self.editing_field = False
+        if commit:
             self.pause()
+
+    def write(self, screen, field, value, *, combo=False, numeric=False, commit_tab=False):
+        self.fill(screen, field, value, combo=combo, commit="TAB" if commit_tab else None)
         actual = ""
         def matches():
             nonlocal actual
@@ -618,10 +719,7 @@ class Desktop:
                 self.waiting(f"{field} após Tab: solicitado {value!r}, lido {observed!r}")
             actual = observed
             if numeric:
-                try:
-                    return Decimal(actual.replace(",", ".")) == Decimal(value.replace(",", "."))
-                except InvalidOperation:
-                    return False
+                return quantity_matches(actual, value.replace(",", "."))
             if field not in OCR_CODE_FIELDS:
                 # Texto livre: conferir todas as letras e dígitos, sem depender dos espaços lidos.
                 return text_key(actual) == text_key(value)

@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from detector import ActiveLoading, Covered, Desktop, Loading, ModalOpen, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
+from detector import ActiveLoading, Covered, Desktop, FocusLost, Loading, ModalOpen, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
 from graphon import cloud_form, fits, grab, screen_name, words
 from ocr import recognize
 
@@ -328,15 +328,17 @@ class CloudDesktop(Desktop):
         rect = gui.GetWindowRect(hit)
         return max(abs(a-b) for a,b in zip(rect,self.form.rect)) <= 2
 
-    def foreground(self):
+    def active_window(self):
         self.check()
         root = self.gui.GetForegroundWindow()
         if not root:
-            raise Loading("Aguardando a próxima janela da 316.")
+            return self.checked_foreground(root)
         pid = self.process.GetWindowThreadProcessId(root)[1]
-        if self.expected_screen and self.panel_in_front(root):
+        if self.panel_in_front(root):
             # O painel pode voltar à frente quando a janela publicada é substituída.
             self.restore_from_panel()
+            if not self.expected_screen:
+                raise FocusLost("O painel recebeu o foco.")
             raise Loading("Aguardando a ativação da rotina 316.")
         if pid != self.pid and self.expected_screen and self.same_connection(pid):
             form = self.current_form(root)

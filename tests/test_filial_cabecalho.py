@@ -22,6 +22,7 @@ class FilialDoCabecalho(unittest.TestCase):
 
     def test_confere_cada_filial_depois_do_tab(self):
         ui = Simulated316()
+        ui.fill = Desktop.fill.__get__(ui)
         ui.wait_input = Mock(return_value=ui.hwnd)
         ui.foreground = Mock(return_value=ui.hwnd)
         ui.type_character = Mock()
@@ -40,6 +41,7 @@ class FilialDoCabecalho(unittest.TestCase):
         for after_tab in ("2S", ModalOpen("Aviso da 316")):
             with self.subTest(after_tab=after_tab):
                 ui = Simulated316()
+                ui.fill = Desktop.fill.__get__(ui)
                 ui.wait_input = ui.foreground = Mock(return_value=ui.hwnd)
                 ui.press, ui.type_character, ui.waiting = Mock(), Mock(), Mock()
                 ui.read = Mock(return_value=after_tab) if isinstance(after_tab, str) else Mock(side_effect=after_tab)

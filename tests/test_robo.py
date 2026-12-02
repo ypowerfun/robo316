@@ -142,6 +142,11 @@ class Simulated316:
         return True
     def third_selected(self): return self.third
     def read(self, screen, field): return self.fields.get(field, "")
+    def fill(self, screen, field, value, *, commit=None):
+        self.write(screen, field, value)
+        if commit:
+            self.key(screen, commit)
+
     def write(self, screen, field, value, **options): self.fields[field] = value
     def modal(self): return self.dialog
 
@@ -156,7 +161,9 @@ class Simulated316:
             self.fields["nome_transportadora"] = "Transportadora cadastrada"
         if key == "F2": self.dialog = self.flow["dialogos"]["gravar"]
 
-    def click_field(self, screen, field):
+    def click_field(self, screen, field, *, verify=None):
+        if verify:
+            self.until(verify, "produto e quantidade antes da inclusão")
         self.clicks.append(field)
         if field == "terceiro":
             self.dialog = self.flow["dialogos"]["frete"]
@@ -240,7 +247,7 @@ class Execution(unittest.TestCase):
             def write(self, screen, field, value, **options):
                 self.actions.append(("write",field,value))
                 super().write(screen,field,value,**options)
-            def click_field(self, screen, field):
+            def click_field(self, screen, field, *, verify=None):
                 self.actions.append(("click",field))
                 if field == "terceiro":
                     self.clicks.append(field)
@@ -248,7 +255,7 @@ class Execution(unittest.TestCase):
                 elif field == "transportadora" and self.third:
                     self.dialog = self.flow["dialogos"]["frete"]
                 else:
-                    super().click_field(screen,field)
+                    super().click_field(screen,field, verify=verify)
             def button(self, h, labels):
                 self.actions.append(("button",labels[0]))
                 super().button(h,labels)

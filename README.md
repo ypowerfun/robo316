@@ -96,7 +96,7 @@ Faça uma tela por vez. O terminal informa o campo a ser apontado. Use F8 para c
 
 ## Interrupções e histórico
 
-A pasta `execucoes` contém um log JSONL por lote, a imagem da janela em caso de erro após a conexão e o histórico local em SQLite. O log registra o arquivo, o cliente, a filial de saída, o produto, a quantidade e a linha de origem. Um aviso inesperado ou uma perda de foco interrompe o lote. Antes de reiniciar, confira o pedido que ficou aberto e retorne à tela de seleção de cliente.
+A pasta `execucoes` contém um log JSONL por lote, a imagem da janela em caso de erro após a conexão e o histórico local em SQLite. O log registra o arquivo, o cliente, a filial de saída, o produto, a quantidade e a linha de origem. Durante a consulta de produto, o robô envia Enter e confere o código e a descrição antes de digitar a quantidade. Se outro aplicativo receber o foco durante a edição, o robô aguarda a volta da janela vinculada. Na aba Itens, confere também o número da venda e a aba antes de retomar a edição. O botão Parar continua disponível durante a espera. Avisos inesperados interrompem o lote. Antes de reiniciar, confira o pedido que ficou aberto e retorne à tela de seleção de cliente.
 
 A tentativa de gravação é registrada antes de F2. Se o recibo não puder ser confirmado, o número do cabeçalho aparece como **a conferir**. Consulte esse número no WinThor. Depois de conferir, clique em **Conferir pedidos pendentes…** no painel, selecione o número e escolha **Foi gravado** ou **Não foi gravado**. O painel pede confirmação antes de alterar o histórico. O mesmo pode ser feito no terminal, executando **apenas o comando correspondente ao resultado**.
 

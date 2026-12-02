@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event, Thread
 
-from detector import ActiveLoading, Desktop, FocusLost, Loading, ModalOpen, Stopped, loading_text, normalized
+from detector import ActiveLoading, Desktop, FocusLost, Loading, ModalOpen, Stopped, loading_text, normalized, quantity_matches
 from input_reader import ROOT, cnpj_digits, code, load_clients
 
 
@@ -186,11 +186,12 @@ def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER"):
             raise ModalOpen("Mensagem inesperada durante o carregamento do cadastro.")
         return ui.read(screen, key_field), ui.read(screen, detail_field).strip()
     old_key, old_detail = ui.until(fields, f"campos de {key_field} disponíveis")
-    ui.write(screen, key_field, key)
+    last = ""
     cleared = not old_detail
     def loaded():
-        nonlocal cleared
+        nonlocal cleared, last
         current_key, detail = fields()
+        last = f"código lido {current_key!r}, descrição {detail[:60]!r}"
         if loading_text(detail):
             cleared = True
             raise ActiveLoading("Cadastro em carregamento.")
@@ -202,8 +203,15 @@ def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER"):
         if old_key != key and not cleared and normalized(detail) == normalized(old_detail):
             return False
         return detail
-    ui.key(screen, commit)
-    ui.until(loaded, f"{key_field} {key} com {detail_field} carregado", stable=True)
+    if key_field == "produto":
+        ui.fill(screen, key_field, key, commit=commit)
+    else:
+        ui.write(screen, key_field, key)
+        ui.key(screen, commit)
+    try:
+        ui.until(loaded, f"{key_field} {key} com {detail_field} carregado", stable=True)
+    except TimeoutError as exc:
+        raise TimeoutError(f"{exc} Última leitura: {last}.") from exc
 
 
 def await_inclusion(ui, index, on_shortage, *, item=None, order_number=None, log=None):
@@ -334,6 +342,7 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
     flow = ui.flow
     tabs, dialogs = flow["abas"], flow["dialogos"]
     header = "cabecalho"
+    ui.order_number = ui.order_tab = None
     log("selecionando cliente")
     ui.wait_main("selecao")
     select_customer(ui, order.recipient)
@@ -367,17 +376,24 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
                             ("tipo_venda", cfg["tipo_venda"]), ("transportadora", cfg["transportadora"])]:
         ui.until(lambda: ui.read(header, field) == expected, f"{field} = {expected}")
     expected = header_order_number(ui, log)
+    ui.order_number = expected
     log("abrindo Itens", atalho=tabs["itens"])
     ui.key(header, tabs["itens"])
     ui.until(lambda: ui.tab_ready("itens") and ui.read("itens", "contador") == "0",
              "aba Itens aberta com grade vazia", stable=True)
+    ui.order_tab = "itens"
     for index, item in enumerate(order.items, 1):
         detail = {"indice": index, "produto": item.product, "quantidade": str(item.qty), "linha": item.line}
         try:
             log("incluindo item", **detail)
             lookup(ui, "itens", "produto", item.product, "descricao")
+            log("produto carregado", **detail)
             ui.write("itens", "quantidade", format(item.qty, "f").replace(".", ","), numeric=True)
-            ui.click_field("itens", "incluir")
+            log("quantidade conferida", **detail)
+            def item_ready():
+                return (ui.read("itens", "produto") == item.product
+                        and quantity_matches(ui.read("itens", "quantidade"), item.qty))
+            ui.click_field("itens", "incluir", verify=item_ready)
             with ui.follow_window("pedido"):
                 ui.awaiting_stock = True
                 try:
@@ -391,8 +407,10 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
             raise
     if order.observation:
         log("abrindo Total", atalho=tabs["total"])
+        ui.order_tab = None
         ui.key("itens", tabs["total"])
         ui.until(lambda: ui.tab_ready("total"), "aba Total aberta", stable=True)
+        ui.order_tab = "total"
         ui.write("total", "obs2", order.observation)
         screen = "total"
     else:
@@ -403,6 +421,7 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
     history.pending(order, expected)
     log("iniciando gravação", numero_em_tela=expected)
     ui.key(screen, tabs["gravar"])
+    ui.order_number = None  # A partir do F2, a confirmação usa o número do recibo.
     ui.confirm(dialogs["gravar"], "Sim")
     log("confirmação da gravação atendida", numero_em_tela=expected)
     receipt, number = ui.receipt(expected, allow_blocks=True)
