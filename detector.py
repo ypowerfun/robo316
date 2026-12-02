@@ -56,6 +56,22 @@ def customer_field_ocr(image, field, cfg):
     return read_ocr_field(field, text.strip())
 
 
+def free_text_ocr(image, cfg):
+    """Lê um campo de texto livre (ex.: Obs. 2) sem a moldura esquerda do controle."""
+    from PIL import Image, ImageOps
+    gray = image.convert("L")
+    if gray.width < 8 or gray.height < 6:
+        return ""
+    inner = ImageOps.expand(gray.crop((3, 2, gray.width-1, gray.height-1)), border=6, fill=255)
+    zoom = inner.resize((inner.width*4, inner.height*4), Image.Resampling.LANCZOS)
+    return recognize(zoom, cfg, layout=7).strip()
+
+
+def text_key(value):
+    """Letras e dígitos na ordem digitada. O OCR pode fundir espaços ou ler a borda como '|'."""
+    return re.sub(r"[^A-Z0-9]", "", normalized(value))
+
+
 def order_number_ocr(image, cfg):
     """Lê o Nº Pedido alinhado à direita, preservando os dígitos em negrito."""
     from PIL import Image, ImageOps
@@ -82,6 +98,25 @@ def order_number_ocr(image, cfg):
                 return value
     # Manter as tentativas para o diagnóstico, sem escolher um valor incerto.
     return "OCR [" + " / ".join(observations) + "]"
+
+
+def caption_has(image, label, cfg):
+    """Procura o rótulo de uma aba. Retorna (encontrado, leituras para o diagnóstico)."""
+    from PIL import Image, ImageOps
+    # A borda da janela encostada no texto (ex.: "Obs.:" na aba Total) faz o OCR
+    # devolver vazio. Uma margem branca isola o rótulo sem mudar a região calibrada.
+    gray = image.convert("L")
+    padded = ImageOps.expand(gray, border=8, fill=255)
+    variants = ((image.resize((image.width*3, image.height*3)), 11),
+                (padded.resize((padded.width*3, padded.height*3), Image.Resampling.LANCZOS), 11),
+                (padded.resize((padded.width*4, padded.height*4), Image.Resampling.LANCZOS), 7))
+    captions = []
+    for variant, layout in variants:
+        caption = recognize(variant, cfg, layout=layout)
+        if label in normalized(caption):
+            return True, captions
+        captions.append(caption.strip()[:40])
+    return False, captions
 
 
 def painted_radio(image, expected_x, expected_y):
@@ -351,6 +386,8 @@ class Desktop:
                 return digits
         if field == "nome_transportadora":
             return customer_field_ocr(image, field, self.cfg)
+        if field == "obs2":
+            return free_text_ocr(image, self.cfg)
         text = recognize(image.resize((image.width*3, image.height*3)), self.cfg, layout=7)
         result = read_ocr_field(field, text)
         if field in {"transportadora", "contador"} and not re.fullmatch(r"[0-9]+", result):
@@ -444,9 +481,10 @@ class Desktop:
         else:
             left = self.mapped_box(self.hwnd, screen, field)[0] - self.flow["telas"][screen]["campos"][field][0]
             box, label = (left+2, t-28, l-2, t+2), "OBS"
-        image = self.grab(box)
-        caption = recognize(image.resize((image.width*3,image.height*3)), self.cfg, layout=11)
-        return label in normalized(caption)
+        found, captions = caption_has(self.grab(box), label, self.cfg)
+        if not found:
+            raise Loading(f"Rótulo {label} da aba {screen} ainda não reconhecido. OCR: {captions}")
+        return True
 
     def click_field(self, screen, field):
         # Recalcular a posição a cada sondagem: a rotina pode mover-se ao abrir o cabeçalho.
@@ -516,6 +554,9 @@ class Desktop:
                     return Decimal(actual.replace(",", ".")) == Decimal(value.replace(",", "."))
                 except InvalidOperation:
                     return False
+            if field not in OCR_CODE_FIELDS:
+                # Texto livre: conferir todas as letras e dígitos, sem depender dos espaços lidos.
+                return text_key(actual) == text_key(value)
             return actual == value
         try:
             self.until(matches, f"atualização do campo {field}")
