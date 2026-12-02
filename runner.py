@@ -387,6 +387,7 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
     log("iniciando gravação", numero_em_tela=expected)
     ui.key(screen, tabs["gravar"])
     ui.confirm(dialogs["gravar"], "Sim")
+    log("confirmação da gravação atendida", numero_em_tela=expected)
     receipt, number = ui.receipt(expected, allow_blocks=True)
     if number is None:
         log("janela de bloqueios apresentada", numero_em_tela=expected)

@@ -15,6 +15,16 @@ Instale o Tesseract OCR para Windows com o idioma `eng`. Crie a pasta `dados` e 
 
 Os testes usam a base e os pedidos fictícios em `tests/fixtures` e podem ser executados com `.venv\Scripts\python.exe -m unittest discover -s tests -v`.
 
+## Atualização da instalação portátil
+
+Feche o painel e extraia o ZIP de atualização na pasta que contém `Pedido Automatico 316.exe`, substituindo os módulos existentes. O ZIP de atualização reúne o painel, o executor e suas dependências Python na mesma revisão. A base local, o histórico e a calibração ficam na instalação.
+
+Para preparar uma atualização a partir de um clone sincronizado com o GitHub, use o commit que passou nos testes. O Git lê diretamente os arquivos desse commit.
+
+```bat
+git archive --format=zip -o Atualizacao-316.zip HEAD -- ":(top,glob)*.py" windows/iniciar.pyw
+```
+
 ## Abrir e fazer um pedido
 
 1. Para a distribuição portátil, extraia **todo** o ZIP em uma pasta onde seu usuário possa gravar arquivos. Abra **Pedido Automatico 316.exe**. Para ter um ícone na área de trabalho, crie um atalho para esse executável.

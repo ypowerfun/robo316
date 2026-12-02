@@ -23,6 +23,17 @@ class ConfirmacaoGravar(unittest.TestCase):
         x, y = points[0]
         self.assertTrue(525 < x < 599 and 377 < y < 402, points)
 
+    def test_graphon_confere_pergunta_e_botao_no_recorte_real(self):
+        from cloud_desktop316 import painted_confirmation
+        from detector import workflow
+        with Image.open(FIXTURES/"confirmacao_gravar.png") as image:
+            rules = workflow()["dialogos"]
+            dialog = painted_confirmation(image, (471,285), 77, {"gravar": rules["gravar"]}, settings())
+        self.assertIsNotNone(dialog)
+        self.assertEqual(dialog.kind, "gravar")
+        x, y = dialog.yes_point
+        self.assertTrue(525 < x < 599 and 377 < y < 402)
+
     def test_outros_rotulos_nao_sao_confundidos(self):
         dialog = Image.open(FIXTURES/"confirmacao_gravar.png").convert("RGB")
         for labels in (["OK", "Fechar"], ["Continuar"]):
