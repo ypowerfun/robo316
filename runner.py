@@ -453,7 +453,8 @@ def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
     ui = Desktop(cfg, stop)
     def log(event, **data):
         row = {"hora": datetime.now().astimezone().isoformat(), "evento": event,
-               "arquivo": current.source if current else "", "filial_origem": current.branch if current else "",
+               "arquivo": current.source if current else "",
+               "filial_origem": (current.file_shipping_branch or current.branch) if current else "",
                "filial_recebe": (current.receiving_branch or current.branch) if current else "",
                "cliente_316": current.recipient if current else "", "filial_saida": branch,
                "filial_nf": nf, "pedido_origem": current.reference if current else "", **data}

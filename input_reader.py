@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pdfplumber
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 
 from ocr import recognize
 
@@ -38,7 +39,7 @@ def code(value, branch=False):
     return value
 
 
-def quantity(value):
+def quantity(value, *, allow_zero=False):
     typed = isinstance(value, str)
     value = string(value)
     if "," in value and re.fullmatch(r"(?:\d+|\d{1,3}(?:\.\d{3})+),\d+", value):
@@ -47,7 +48,7 @@ def quantity(value):
         # Em texto, "1.000" pode ser mil (padrão brasileiro) ou um com três decimais.
         # Recusar na prévia evita lançar uma quantidade mil vezes menor.
         raise ValueError(f"Quantidade ambígua: {value!r}. Use 1000 ou 1.000,00 para mil e 1,5 para decimais.")
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", value) or Decimal(value) <= 0:
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", value) or (not allow_zero and Decimal(value) == 0):
         raise ValueError(f"Quantidade inválida: {value!r}")
     return Decimal(value)
 
@@ -121,6 +122,8 @@ class Order:
 
     receiving_branch: str = ""
     shipping_branch: str = ""
+    # A origem do documento permanece a mesma quando a rota é editada no painel.
+    file_shipping_branch: str = ""
 
     def with_branches(self, receiving, shipping, clients):
         receiving = code(receiving, branch=True)
@@ -137,11 +140,15 @@ class Order:
         fields = [self.branch, self.reference] if self.reference else [
             str(source), self.branch, [(i.product, format(i.qty.normalize(), "f")) for i in self.items]
         ]
+        if self.file_shipping_branch:
+            fields.append(self.file_shipping_branch)
         return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
 
     def preview(self):
         return {"arquivo": self.source, "pedido_origem": self.reference, "leitura": self.method,
-                "filial_origem": self.branch, "cliente_316": self.recipient, "iniciar": self.start,
+                "filial_origem": self.file_shipping_branch or self.branch,
+                "filial_recebe": self.receiving_branch or self.branch,
+                "filial_saida": self.shipping_branch, "cliente_316": self.recipient, "iniciar": self.start,
                 "obs_linha_2": self.observation, "textos_do_documento": self.source_notes,
                 "numero_de_itens": len(self.items),
                 "itens": [{"produto": i.product, "quantidade": format(i.qty, "f"), "origem": i.line}
@@ -154,6 +161,48 @@ def recipient(branch, clients):
     return clients[branch]
 
 
+def distribution_orders(rows, headers, source, clients, cfg, sheet):
+    # Uma coluna por destino. Uma saída diferente precisa de outro cabeçalho na 316.
+    by_destination = {}
+    columns = {}
+    for col, value in enumerate(headers[2:], 2):
+        if not value:
+            continue
+        destination = code(value, branch=True)
+        if destination in by_destination:
+            raise ValueError(f"{sheet}: filial {destination} repetida no cabeçalho.")
+        columns[col] = destination
+        by_destination[destination] = {}
+    if not columns:
+        raise ValueError(f"{sheet}: informe as filiais que recebem a partir da coluna C.")
+    start = shortcut(cfg["atalho_inicio"])
+    for row, values in rows:
+        if len(values) < 2 or not string(values[1]):
+            continue
+        for col, value in enumerate(values[2:], 2):
+            if not string(value):
+                continue
+            where = f"{sheet}!{get_column_letter(col+1)}{row}"
+            try:
+                qty = quantity(value, allow_zero=True)
+                if not qty:
+                    continue
+                if col not in columns:
+                    raise ValueError("Quantidade sem filial no cabeçalho.")
+                destination = columns[col]
+                shipping = code(values[0], branch=True)
+                product = code(values[1])
+                orders = by_destination[destination]
+                if shipping not in orders:
+                    orders[shipping] = Order(str(source), destination, recipient(destination, clients), start,
+                                             method="distribuição por filial", receiving_branch=destination,
+                                             shipping_branch=shipping, file_shipping_branch=shipping)
+                orders[shipping].items.append(Item(product, qty, where))
+            except ValueError as exc:
+                raise ValueError(f"{where}: {exc}") from exc
+    return [order for orders in by_destination.values() for order in orders.values()]
+
+
 def sheet_orders(rows, source, clients, cfg, sheet):
     rows = iter(enumerate(rows, 1))
     for _, values in rows:
@@ -162,6 +211,8 @@ def sheet_orders(rows, source, clients, cfg, sheet):
     else:
         return []
     names = [plain(string(v)) for v in values]
+    if len(names) >= 2 and names[0] in {"FL SAIDA", "FILIAL SAIDA", "FILIAL DE SAIDA"} and names[1] in {"COD", "CODIGO"}:
+        return distribution_orders(rows, names, source, clients, cfg, sheet)
     aliases = {"PRODUTO": "PRODUT", "QUANTIDADE": "QTD"}
     names = [aliases.get(n, n) for n in names]
     used = {"FILIAL", "PRODUT", "QTD", "PEDIDO", "ATALHO"}
@@ -295,8 +346,8 @@ def read_batch(paths, cfg=None):
                     for sheet in book.worksheets:
                         if sheet.sheet_state == "visible":
                             for order in sheet_orders(sheet.values, path, clients, cfg, sheet.title):
-                                existing = next((o for o in batch if (o.branch, o.reference) ==
-                                                 (order.branch, order.reference)), None)
+                                existing = next((o for o in batch if (o.branch, o.reference, o.file_shipping_branch) ==
+                                                 (order.branch, order.reference, order.file_shipping_branch)), None)
                                 if existing is None:
                                     batch.append(order)
                                 elif existing.start == order.start:

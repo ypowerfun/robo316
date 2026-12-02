@@ -49,7 +49,7 @@ def created_orders(clients=None):
                     key = event.get("numero_em_tela"), event.get("arquivo")
                     if key in missing:
                         client = event.get("cliente_316")
-                        branch = event.get("filial_origem")
+                        branch = event.get("filial_recebe") or event.get("filial_origem")
                         if clients.get(branch) != client:
                             matches = [b for b, c in clients.items() if c == client]
                             branch = matches[0] if len(matches) == 1 else None
