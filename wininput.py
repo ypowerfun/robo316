@@ -74,7 +74,7 @@ def click_settled(pos, verify, pause):
     pause(0.15)
     verify()
     if win32api.GetCursorPos() != pos:
-        raise RuntimeError("O cursor saiu do campo de frete antes do clique.")
+        raise RuntimeError("O cursor saiu do alvo antes do clique.")
     send(Input(0, Payload(mouse=Mouse(flags=con.MOUSEEVENTF_LEFTDOWN))))
     try:
         pause(0.10)

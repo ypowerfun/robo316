@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from detector import ActiveLoading, Desktop, Loading, ModalOpen, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
+from detector import ActiveLoading, Covered, Desktop, Loading, ModalOpen, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
 from graphon import cloud_form, fits, grab, screen_name, words
 from ocr import recognize
 
@@ -534,6 +534,63 @@ class CloudDesktop(Desktop):
         self.click(point, hwnd)
         return True
 
+    def click_receipt_proxy(self, point, anchor, expected):
+        """O GraphOn pode manter a venda ativa e publicar o OK em outro HWND."""
+        gui = self.gui
+        proxy = gui.WindowFromPoint(point)
+        if (not proxy or gui.GetClassName(proxy) != "DisplayClientWindowClass"
+                or not self.matches_process(proxy)):
+            raise Covered("Outra janela cobre o OK do recibo.")
+        x, y = point
+        left, top, right, bottom = gui.GetWindowRect(proxy)
+        # Ler apenas a região do aviso que pertence à superfície sob o cursor.
+        box = (max(left, x-190), max(top, y-128), min(right, x+190), min(bottom, y+52))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            raise Loading("Aguardando a posição da janela do recibo.")
+        image = grab(box)
+        rules = self.flow["dialogos"]
+        located = painted_receipt(image, box[:2], proxy, self.cfg)
+        if located:
+            message, ok = located.message, located.ok_point
+            number_point = (located.rect[2]-24, located.rect[1]+10)
+        else:
+            # Alguns temas não conservam a borda clássica. A leitura ampliada
+            # precisa mostrar tanto a confirmação numerada como um único OK.
+            zoom = image.resize((image.width*3, image.height*3))
+            tokens = words(zoom, self.cfg)
+            message = " ".join(word for word, *_ in tokens)
+            buttons = [(box[0]+(a+w//2)//3, box[1]+(b+h//2)//3) for word,a,b,w,h in tokens
+                       if normalized(word).strip("[]|().:_") == "OK"]
+            if len(buttons) != 1:
+                raise Loading("Aguardando o OK dentro da janela de Informação.")
+            ok = buttons[0]
+            number_tokens = [(box[0]+(a+w//2)//3, box[1]+(b+h//2)//3) for word,a,b,w,h in tokens
+                             if any(number in word for number in expected)]
+            if len(number_tokens) != 1:
+                raise Loading("Aguardando o número legível no recibo.")
+            number_point = number_tokens[0]
+        if (dialog_kind(message, rules) != "recibo" or receipt_numbers(message, rules) != expected
+                or re.search(rules["falha_recibo"], normalized(message))):
+            raise Covered("A superfície sobre o botão não confirma o mesmo pedido.")
+        if max(abs(a-b) for a,b in zip(ok, point)) > 8:
+            raise Loading("O botão OK mudou de posição.")
+
+        # Conferir também a superfície e os pixels acima do OK (mensagem e
+        # número). O mouse pode mudar a aparência do próprio botão ao passar.
+        prompt_box = (box[0], box[1], box[2], ok[1]-18)
+        prompt = image.crop((0, 0, image.width, prompt_box[3]-box[1])).convert("L").tobytes()
+        def verify():
+            self.check()
+            text_window = gui.WindowFromPoint(number_point)
+            if (not text_window or not (text_window == proxy or gui.IsChild(proxy, text_window))
+                    or self.foreground() not in (anchor, proxy) or gui.WindowFromPoint(ok) != proxy
+                    or not gui.IsWindowEnabled(proxy) or not gui.IsWindowVisible(proxy)
+                    or gui.GetWindowRect(proxy) != (left, top, right, bottom)
+                    or grab(prompt_box).convert("L").tobytes() != prompt):
+                raise Loading("Aguardando o mesmo recibo sob o botão OK.")
+        verify()
+        self.native.click_settled(ok, verify, self.pause)
+
     def button(self, dialog, labels):
         accepted = {normalized(v) for v in labels}
         targeted_yes = accepted == {"SIM"} and dialog.kind in ("gravar", "frete")
@@ -593,14 +650,32 @@ class CloudDesktop(Desktop):
                 return points[0]
             raise Loading(f"Mensagem {current.kind} em {current.rect}: {len(points)} botão(ões) com o rótulo; "
                           f"OCR: {' '.join(w for w, *_ in tokens)[:120]!r}.")
-        point = self.until(locate, "botão " + "/".join(labels))
-        self.click(point, target_hwnd)
-        if dialog.kind == "recibo":
-            self.reading_receipt = False
+        def activate():
+            point = locate()
+            if not point:
+                return False
+            try:
+                self.click(point, target_hwnd)
+            except Covered:
+                numbers = receipt_numbers(dialog.message, self.flow["dialogos"])
+                if len(numbers) != 1:
+                    raise
+                self.click_receipt_proxy(point, target_hwnd, numbers)
+            return True
+        label = "botão " + "/".join(labels)
+        if dialog.kind == "recibo" and "OK" in accepted:
+            self.until(activate, label)
+        else:
+            point = self.until(locate, label)
+            self.click(point, target_hwnd)
         def closed():
             next_dialog = self.modal()
+            if dialog.kind == "recibo":
+                return not next_dialog or next_dialog.kind != "recibo"
             return not next_dialog or (next_dialog.hwnd,next_dialog.kind) != (target_hwnd,dialog.kind)
         self.until(closed, "fechamento da mensagem no AppController")
+        if dialog.kind == "recibo":
+            self.reading_receipt = False
 
     def type_character(self, char):
         self.native.remote_character(char)

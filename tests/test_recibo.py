@@ -41,3 +41,44 @@ class Recibo(unittest.TestCase):
         self.assertTrue(417 < x < 491 and 268 < y < 293)
         self.assertEqual(hwnd,22)
         ui.click.assert_called_once()
+
+    def test_ok_em_superficie_graphon_sobre_a_venda(self):
+        from unittest.mock import patch
+        from detector import Covered, Loading
+        ui = object.__new__(CloudDesktop)
+        ui.cfg, ui.flow = settings(), workflow()
+        ui.gui, ui.native, ui.check = Mock(), Mock(), Mock()
+        ui.foreground = Mock(return_value=20)
+        ui.gui.GetClassName.return_value = "DisplayClientWindowClass"
+        ui.matches_process = Mock(return_value=True)
+        ui.gui.WindowFromPoint.return_value = 30
+        ui.gui.IsWindowEnabled.return_value = True
+        ui.gui.IsWindowVisible.return_value = True
+        bounds = (533,287,832,431)
+        ui.gui.GetWindowRect.return_value = bounds
+        # Mesma disposição do log: o OK está em outro HWND, com a venda ativa.
+        desktop = Image.new("RGB",(1000,700),"white")
+        with Image.open(Path(__file__).with_name("fixtures") / "recibo_bloqueado.png") as image:
+            desktop.paste(image,bounds[:2])
+        def settled(pos, verify, pause):
+            verify()
+        ui.native.click_settled.side_effect = settled
+        with patch("cloud_desktop316.grab", side_effect=desktop.crop):
+            ui.click_receipt_proxy((682,391),20,{"81000239"})
+            ui.native.click_settled.assert_called_once()
+            self.assertEqual(ui.native.click_settled.call_args.args[0], (682,391))
+            with self.assertRaisesRegex(Covered, "mesmo pedido"):
+                ui.click_receipt_proxy((682,391),20,{"81000000"})
+            ui.matches_process.return_value = False
+            with self.assertRaisesRegex(Covered, "Outra janela"):
+                ui.click_receipt_proxy((682,391),20,{"81000239"})
+            ui.matches_process.return_value = True
+            ui.gui.GetClassName.return_value = "OtherApp"
+            with self.assertRaisesRegex(Covered, "Outra janela"):
+                ui.click_receipt_proxy((682,391),20,{"81000239"})
+            ui.gui.GetClassName.return_value = "DisplayClientWindowClass"
+            ui.gui.IsChild.return_value = False
+            ui.gui.WindowFromPoint.side_effect = [30, 99]
+            with self.assertRaisesRegex(Loading, "mesmo recibo"):
+                ui.click_receipt_proxy((682,391),20,{"81000239"})
+            self.assertEqual(ui.native.click_settled.call_count,1)
