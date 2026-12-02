@@ -727,14 +727,18 @@ class Desktop:
     def is_blocks(self, h):
         return normalized(self.flow["dialogos"]["bloqueios"]) in normalized(self.gui.GetWindowText(h))
 
+    def continue_blocks(self, dialog, expected):
+        self.button(dialog, ["Continuar"])
+        return True
+
     def receipt(self, expected, *, allow_blocks=False):
         pattern = self.flow["dialogos"]["numero"]
         def confirmed():
             h = self.modal()
             if not h:
                 return False
-            if allow_blocks and self.is_blocks(h):
-                return h, None
+            if self.is_blocks(h):
+                return (h, None) if allow_blocks else False
             for ocr in (False, True):
                 message = self.modal_text(h, ocr)
                 numbers = set(re.findall(pattern, message, re.I))

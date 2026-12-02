@@ -25,6 +25,11 @@ def dialog_kind(message, rules):
         phrases = rules[key] if key == "estoque" else [rules[key]]
         if all(normalized(p) in text for p in phrases):
             return key
+    # O título branco pode sumir no redesenho. As duas abas e a grade
+    # de motivos também identificam exclusivamente esta janela da 316.
+    if (re.search(r"\bBLOQUEADOS\b", text) and re.search(r"\bLIBERADOS\b", text)
+            and re.search(r"\b(?:BLOQUEIO COMERCIAL|MOTIVO BLOQ)\b", text)):
+        return "bloqueios"
     if re.search(rules["numero"], message, re.I) and re.search(rules["recibo_final"], text):
         return "recibo"
     if re.search(r"\b(?:CONFIRMACAO|ADVERTENCIA|ATENCAO|ERRO|AVISO|INFORMACAO)\b", text) and re.search(
@@ -64,6 +69,43 @@ def painted_confirmation(image, origin, hwnd, phrases, cfg):
                 x0, y0 = origin
                 rect = (x0+left, y0+y-79, x0+right+36, y0+y+1)
                 return Dialog(hwnd, rect, kind, phrase, (x0+mid, y0+y-12))
+    return None
+
+
+def painted_continue(image, cfg):
+    """Localiza o par Continuar/Cancelar, inclusive quando as duas bordas se tocam."""
+    from PIL import Image
+    gray = image.convert("L")
+    width, height = gray.size
+    dark = gray.point(lambda v: int(v <= 150)).tobytes()
+    edge = re.compile(rb"\x01{50,225}")
+    seen = set()
+
+    def label(right, y, button_width):
+        # O recorte interno elimina a moldura mas conserva todas as letras.
+        cell = gray.crop((right-button_width+4, y-button_width//4-1, right-3, y-3))
+        zoom = cell.resize((cell.width*4, cell.height*4), Image.Resampling.LANCZOS)
+        return normalized(recognize(zoom, cfg, layout=7)).strip(" |[]_.:").replace(" ", "")
+
+    for y in range(height-1, 23, -1):
+        row = dark[y*width:(y+1)*width]
+        for run in edge.finditer(row):
+            end = run.end()-1
+            for middle in range(max(62, end-110), end-54):
+                w = end-middle
+                if middle-w < -2 or row[middle] == 0:
+                    continue
+                # São dois botões de mesma altura e largura lado a lado.
+                if sum(row[max(0,middle-w+4):middle]) < w-10 or sum(row[middle+4:end]) < w-10:
+                    continue
+                if any(sum(dark[(y-i)*width+x] for i in range(1,16)) < 13 for x in (middle,end)):
+                    continue
+                key = (middle//4, end//4, y//4)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if label(end, y, w) == "CANCELAR" and label(middle, y, w) == "CONTINUAR":
+                    return middle-w//2, y-w//6
     return None
 
 
@@ -335,14 +377,14 @@ class CloudDesktop(Desktop):
             return None
         image = grab(bounds).convert("L")
         awaiting_save = getattr(self, "awaiting_save", False)
-        stamp = (h, bounds, hash(image.tobytes()), awaiting_save)
+        caption = self.gui.GetWindowText(h) if separate else ""
+        stamp = (h, bounds, hash(image.tobytes()), awaiting_save, caption)
         if self.dialog_cache and self.dialog_cache[0] == stamp:
             dialog = self.dialog_cache[1]
             if dialog and dialog.kind == "carregando":
                 raise ActiveLoading("O AppController está carregando.")
             return dialog
         rules = self.flow["dialogos"]
-        caption = self.gui.GetWindowText(h) if separate else ""
         native_text = ""
         if separate:
             native_text = "\n".join([caption, *(self.native.text(c) for c in self.native.descendants(h))])
@@ -383,6 +425,57 @@ class CloudDesktop(Desktop):
 
     def is_blocks(self, dialog):
         return dialog.kind == "bloqueios"
+
+    def continue_blocks(self, dialog, expected):
+        def locate():
+            current = self.modal()
+            if current and current.kind == "recibo":
+                return ("recibo",)
+            if not current or current.kind != "bloqueios":
+                raise Loading("Aguardando o redesenho da janela de bloqueios.")
+            numbers = set(re.findall(self.flow["dialogos"]["numero"], current.message, re.I))
+            if current.hwnd != dialog.hwnd and not numbers:
+                text = recognize(grab(current.rect), self.cfg, layout=11)
+                numbers = set(re.findall(self.flow["dialogos"]["numero"], text, re.I))
+            if numbers and numbers != {expected}:
+                raise RuntimeError(f"O número na janela de bloqueios diverge do pedido {expected}.")
+            if current.hwnd != dialog.hwnd and not numbers:
+                raise Loading("Aguardando o número do pedido na nova janela de bloqueios.")
+            if current.hwnd != self.hwnd:
+                buttons = [c for c in self.native.descendants(current.hwnd)
+                           if self.gui.IsWindowVisible(c) and "button" in self.gui.GetClassName(c).lower()
+                           and normalized(self.native.text(c)) == "CONTINUAR"]
+                if buttons:
+                    if len(buttons) == 1 and self.gui.IsWindowEnabled(buttons[0]):
+                        return current.hwnd, self.center(self.gui.GetWindowRect(buttons[0]))
+                    return False
+            left, top, _, _ = current.rect
+            image = grab(current.rect)
+            point = painted_continue(image, self.cfg)
+            if point is None:
+                # Alguns temas desenham botões de larguras diferentes ou sem
+                # relevo. Localizar o texto na imagem atual como no fluxo anterior.
+                zoom = image.resize((image.width*2, image.height*2))
+                points = [(x//2+w//4, y//2+h//4) for word,x,y,w,h in words(zoom, self.cfg)
+                          if normalized(word).strip("[]|().:_") == "CONTINUAR"]
+                if len(points) != 1:
+                    return False
+                point = points[0]
+            x, y = point
+            # O OCR pode demorar. Se o rodapé se moveu durante a leitura,
+            # recalcular o alvo, sem clicar nas coordenadas antigas.
+            crop = (x-28, y-8, x+29, y+9)
+            screen = (left+crop[0], top+crop[1], left+crop[2], top+crop[3])
+            if image.crop(crop).convert("L").tobytes() != grab(screen).convert("L").tobytes():
+                return False
+            return current.hwnd, (left+x, top+y)
+
+        target = self.until(locate, "Continuar na janela de bloqueios do pedido " + expected)
+        if target == ("recibo",):
+            return False
+        hwnd, point = target
+        self.click(point, hwnd)
+        return True
 
     def button(self, dialog, labels):
         accepted = {normalized(v) for v in labels}

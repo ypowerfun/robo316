@@ -391,7 +391,8 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
     receipt, number = ui.receipt(expected, allow_blocks=True)
     if number is None:
         log("janela de bloqueios apresentada", numero_em_tela=expected)
-        ui.button(receipt, ["Continuar"])
+        if ui.continue_blocks(receipt, expected):
+            log("Continuar acionado. Aguardando o recibo", numero_em_tela=expected)
         receipt, number = ui.receipt(expected)
     history.created(order, number)
     report["criados"].append(number)
