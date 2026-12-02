@@ -33,7 +33,7 @@ def dialog_kind(message, rules):
     return "carregando" if loading_text(message) else ""
 
 
-def freight_confirmation(image, origin, hwnd, phrase, cfg):
+def painted_confirmation(image, origin, hwnd, phrases, cfg):
     """Confere a pergunta e o rótulo dentro dos botões desenhados pelo WinThor."""
     from PIL import Image
     gray = image.convert("L")
@@ -46,7 +46,7 @@ def freight_confirmation(image, origin, hwnd, phrase, cfg):
         crop = gray.crop(box)
         zoom = crop.resize((crop.width * 4, crop.height * 4), Image.Resampling.LANCZOS)
         return normalized(recognize(zoom, cfg, layout=7))
-    expected = normalized(phrase).replace(" ", "")
+    expected = {normalized(phrase).replace(" ", ""): (kind, phrase) for kind, phrase in phrases.items()}
     for y in range(79, height):
         row = edges[y * width:(y + 1) * width]
         runs = [m.span() for m in button_edge.finditer(row)]
@@ -56,12 +56,14 @@ def freight_confirmation(image, origin, hwnd, phrase, cfg):
             mid = (left + end) // 2
             if line((mid-18, y-18, mid+18, y-4)) != "SIM":
                 continue
-            prompt = line((left+7, y-79, right+36, y-52))
+            prompt = line((left+3, y-79, right+39, y-52))
             prompt = prompt.replace(" ", "").rstrip("?").replace("ALTERAR0TIPO", "ALTERAROTIPO")
-            if prompt == expected:
+            prompt = prompt.replace("GRAVAR0PEDIDO", "GRAVAROPEDIDO")
+            if prompt in expected:
+                kind, phrase = expected[prompt]
                 x0, y0 = origin
                 rect = (x0+left, y0+y-79, x0+right+36, y0+y+1)
-                return Dialog(hwnd, rect, "frete", phrase, (x0+mid, y0+y-12))
+                return Dialog(hwnd, rect, kind, phrase, (x0+mid, y0+y-12))
     return None
 
 
@@ -309,6 +311,13 @@ class CloudDesktop(Desktop):
         a,b,c,d = spec["campos"][field]
         return rect[0]+a, rect[1]+b, rect[0]+c, rect[1]+d
 
+    def confirm(self, phrase, label):
+        self.awaiting_save = phrase == self.flow["dialogos"]["gravar"]
+        try:
+            super().confirm(phrase, label)
+        finally:
+            self.awaiting_save = False
+
     def modal(self):
         h = self.foreground()
         separate = h != self.hwnd
@@ -325,7 +334,8 @@ class CloudDesktop(Desktop):
         if bounds[2]<=bounds[0] or bounds[3]<=bounds[1]:
             return None
         image = grab(bounds).convert("L")
-        stamp = (h, bounds, hash(image.tobytes()))
+        awaiting_save = getattr(self, "awaiting_save", False)
+        stamp = (h, bounds, hash(image.tobytes()), awaiting_save)
         if self.dialog_cache and self.dialog_cache[0] == stamp:
             dialog = self.dialog_cache[1]
             if dialog and dialog.kind == "carregando":
@@ -344,12 +354,13 @@ class CloudDesktop(Desktop):
             # O OCR de página pode fundir palavras, trocar o artigo por zero e
             # omitir o Sim dentro do retângulo pontilhado de foco do GraphOn.
             hint = normalized(text)
-            if (separate and image.width <= 360 or
+            if (awaiting_save or separate and image.width <= 360 or
                     "ENTREGA" in hint and ("DESEJ" in hint or "ALTERAR" in hint)):
-                freight = freight_confirmation(image, bounds[:2], h, rules["frete"], self.cfg)
-                if freight:
-                    self.dialog_cache = (stamp, freight)
-                    return freight
+                choices = {key: rules[key] for key in ("frete", "gravar")}
+                located = painted_confirmation(image, bounds[:2], h, choices, self.cfg)
+                if located:
+                    self.dialog_cache = (stamp, located)
+                    return located
             if (separate and not kind or kind == "desconhecido"):
                 enlarged = image.resize((image.width*2, image.height*2))
                 alternative = caption + "\n" + recognize(enlarged, self.cfg, layout=11)
@@ -375,10 +386,19 @@ class CloudDesktop(Desktop):
 
     def button(self, dialog, labels):
         accepted = {normalized(v) for v in labels}
+        targeted_yes = accepted == {"SIM"} and dialog.kind in ("gravar", "frete")
         def locate():
-            self.modal_text(dialog)
-            if dialog.yes_point and accepted == {"SIM"}:
-                return dialog.yes_point
+            # O GraphOn pode redesenhar a caixa entre a leitura da pergunta e
+            # a procura do botão. Sempre obter a posição da leitura atual.
+            current = self.modal()
+            if targeted_yes and (current is None or current.kind == "desconhecido"):
+                return False
+            if not current or (current.hwnd, current.kind) != (dialog.hwnd, dialog.kind):
+                raise RuntimeError("O diálogo remoto mudou.")
+            if not targeted_yes and current.rect != dialog.rect:
+                raise RuntimeError("O diálogo remoto mudou.")
+            if current.yes_point and accepted == {"SIM"}:
+                return current.yes_point
             if dialog.hwnd != self.hwnd:
                 buttons = [c for c in self.native.descendants(dialog.hwnd)
                            if "button" in self.gui.GetClassName(c).lower()
@@ -387,19 +407,24 @@ class CloudDesktop(Desktop):
                     if len(buttons) == 1 and self.gui.IsWindowEnabled(buttons[0]):
                         return self.center(self.gui.GetWindowRect(buttons[0]))
                     return False
-            l,t,r,b = dialog.rect
-            image = grab(dialog.rect)
+            l,t,r,b = current.rect
+            image = grab(current.rect)
+            if targeted_yes:
+                phrase = self.flow["dialogos"][current.kind]
+                located = painted_confirmation(image, (l,t), current.hwnd, {current.kind: phrase}, self.cfg)
+                if located:
+                    self.modal_text(current)
+                    return located.yes_point
+                # Na superfície compartilhada o texto Sim pode ser de outro
+                # controle. Só aceitar um alvo vinculado à pergunta.
+                if current.hwnd == self.hwnd:
+                    return False
             zoom = 2
             tokens = words(image.resize((image.width*zoom, image.height*zoom)), self.cfg)
             points = [(l+(x+w//2)//zoom,t+(y+h//2)//zoom) for word,x,y,w,h in tokens
                       if normalized(word).strip("[]|().:_") in accepted]
-            if not points and dialog.kind == "frete" and accepted == {"SIM"}:
-                detected = freight_confirmation(image, (l,t), dialog.hwnd, self.flow["dialogos"]["frete"], self.cfg)
-                if detected:
-                    self.modal_text(dialog)
-                    return detected.yes_point
             if len(points) == 1:
-                self.modal_text(dialog)
+                self.modal_text(current)
                 return points[0]
             return False
         point = self.until(locate, "botão " + "/".join(labels))

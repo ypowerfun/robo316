@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from PIL import Image, ImageDraw, ImageFont
 from graphon import Form, client_processes, cloud_form, screen_name
-from cloud_desktop316 import CloudDesktop, dialog_kind, freight_confirmation
+from cloud_desktop316 import CloudDesktop, dialog_kind, painted_confirmation
 from detector import Desktop, read_ocr_field, workflow
 from input_reader import settings
 
@@ -64,13 +64,57 @@ class GraphOn(unittest.TestCase):
         for size in [crop.size, (253,126)]:
             image = crop.resize(size, Image.Resampling.LANCZOS)
             with self.subTest(size=size):
-                dialog = freight_confirmation(image, (70,90), 31, self.flow["dialogos"]["frete"], self.cfg)
+                dialog = painted_confirmation(image, (70,90), 31, {"frete": self.flow["dialogos"]["frete"]}, self.cfg)
                 self.assertIsNotNone(dialog)
                 x,y = dialog.yes_point
                 self.assertTrue(0.22 < (x-70)/size[0] < 0.46 and 0.74 < (y-90)/size[1] < 0.92)
         # A moldura e o botão continuam iguais, mas a pergunta desapareceu.
         ImageDraw.Draw(crop).rectangle((50,30,237,62), fill="white")
-        self.assertIsNone(freight_confirmation(crop, (70,90), 31, self.flow["dialogos"]["frete"], self.cfg))
+        self.assertIsNone(painted_confirmation(crop, (70,90), 31, {"frete": self.flow["dialogos"]["frete"]}, self.cfg))
+
+    def test_gravacao_graphon_com_botao_em_foco(self):
+        from cloud_desktop316 import Dialog
+        prompt = self.flow["dialogos"]["gravar"]
+        box = Image.new("RGB", (264,144), "#efefef")
+        draw = ImageDraw.Draw(box)
+        draw.text((61,42), prompt+"?", font=font(11), fill="black")
+        for x, label in [(54,"Sim"), (135,"Não")]:
+            draw.rectangle((x,92,x+74,117), outline="#555555")
+            draw.text((x+37,105), label, anchor="mm", font=font(12), fill="black")
+        for x in range(58,125,2):
+            for y in (96,113):
+                draw.point((x,y), fill="black")
+        for y in range(96,114,2):
+            for x in (58,124):
+                draw.point((x,y), fill="black")
+        ui = object.__new__(CloudDesktop)
+        ui.cfg, ui.flow, ui.hwnd = self.cfg, self.flow, 31
+        ui.form = Form(31, 10, "pedido", (0,0,935,697), True, True)
+        ui.foreground = lambda: 31
+        ui.awaiting_save = True
+        ui.dialog_cache = None
+        surface = Image.new("RGB",(925,593),"white")
+        surface.paste(box,(170,120))
+        def ocr(image, cfg, layout):
+            # O OCR da página inteira perdeu os botões; os recortes passam pelo OCR real.
+            from ocr import recognize
+            return "" if layout == 11 else recognize(image, cfg, layout=layout)
+        with patch("cloud_desktop316.grab",return_value=surface), patch("cloud_desktop316.recognize",side_effect=ocr):
+            current = ui.modal()
+            self.assertIsNotNone(current)
+            self.assertEqual(current.kind,"gravar")
+            self.assertTrue(229 < current.yes_point[0] < 305 and 264 < current.yes_point[1] < 290)
+        old = Dialog(31, (0,0,925,593), "gravar", prompt)
+        from test_robo import Simulated316
+        ui.until = Simulated316().until
+        ui.modal = Mock(side_effect=[None, current, None])
+        ui.click = Mock()
+        ui.button(old, ["Sim"])
+        ui.click.assert_called_once_with(current.yes_point,31)
+        ui.modal = Mock(return_value=Dialog(31,current.rect,"frete","Alterar entrega",current.yes_point))
+        with self.assertRaisesRegex(RuntimeError, "mudou"):
+            ui.button(old, ["Sim"])
+        self.assertEqual(ui.click.call_count,1)
 
     def test_confirmacao_sem_nova_janela(self):
         ui = object.__new__(CloudDesktop)
