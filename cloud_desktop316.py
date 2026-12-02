@@ -364,6 +364,14 @@ class CloudDesktop(Desktop):
         if time.monotonic() < self.next_scan:
             return
         self.next_scan = time.monotonic() + 0.65
+        if self.expected_screen is None:
+            # Entre os itens, o HWND já foi vinculado ao pedido. A sondagem global
+            # pode eleger outro representante (pai ou filho) da mesma janela.
+            h = self.form.hwnd
+            if (self.gui.IsWindow(h) and self.gui.IsWindowVisible(h) and self.gui.IsWindowEnabled(h)
+                    and self.process.GetWindowThreadProcessId(h)[1] == self.form.pid):
+                self.activate_from_panel(h)
+            return
         forms = survey(self.flow, self.cfg)[2]
         screen = self.expected_screen if self.switch_sent else self.form.screen
         candidates = [f for f in forms if f.cloud and f.screen == screen and self.same_connection(f.pid)
@@ -375,7 +383,10 @@ class CloudDesktop(Desktop):
                           and self.target_allowed(f) and self.gui.IsWindowEnabled(f.hwnd)]
         if len(candidates) != 1:
             return
-        root = self.gui.GetAncestor(candidates[0].hwnd, 2)
+        self.activate_from_panel(candidates[0].hwnd)
+
+    def activate_from_panel(self, hwnd):
+        root = self.gui.GetAncestor(hwnd, 2)
         if self.gui.IsWindowEnabled(root) and not self.gui.IsIconic(root):
             # Confirmar que ninguém mudou para outro aplicativo durante a sondagem.
             active = self.gui.GetForegroundWindow()

@@ -41,9 +41,13 @@ def code(value, branch=False):
 
 def quantity(value, *, allow_zero=False):
     typed = isinstance(value, str)
+    if isinstance(value, (float, Decimal)):
+        value = format(Decimal(str(value)), "f")
     value = string(value)
     if "," in value and re.fullmatch(r"(?:\d+|\d{1,3}(?:\.\d{3})+),\d+", value):
         value = value.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]+", value):
+        value = value.replace(",", "")
     elif typed and re.fullmatch(r"[1-9][0-9]{0,2}(?:\.[0-9]{3})+", value):
         # Em texto, "1.000" pode ser mil (padrão brasileiro) ou um com três decimais.
         # Recusar na prévia evita lançar uma quantidade mil vezes menor.
@@ -51,6 +55,22 @@ def quantity(value, *, allow_zero=False):
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", value) or (not allow_zero and Decimal(value) == 0):
         raise ValueError(f"Quantidade inválida: {value!r}")
     return Decimal(value)
+
+
+def quantity_entry(value):
+    """Texto para o edit brasileiro da 316, sem zeros decimais desnecessários."""
+    whole, _, decimals = format(value, "f").partition(".")
+    decimals = decimals.rstrip("0")
+    return whole + "," + decimals if decimals else whole
+
+
+def quantity_matches(text, expected):
+    try:
+        if isinstance(expected, str):
+            expected = quantity(expected, allow_zero=True)
+        return quantity(text, allow_zero=True) == expected
+    except ValueError:
+        return False
 
 
 def shortcut(value):
@@ -223,6 +243,8 @@ def sheet_orders(rows, source, clients, cfg, sheet):
         if not any(string(v) for v in values):
             continue
         try:
+            if sheet == "CSV" and any(string(cell) for cell in values[len(names):]):
+                raise ValueError("Colunas além do cabeçalho. Confira o separador do CSV e as aspas nos decimais.")
             row = dict(zip(names, values))
             branch = code(row.get("FILIAL"), True)
             ref = string(row.get("PEDIDO"))
@@ -241,7 +263,7 @@ def sheet_orders(rows, source, clients, cfg, sheet):
 
 # A posição dos sete valores ao final da linha corresponde ao relatório real:
 # QT.(UN.), PRC.UNIT, PRC.TAB, %DESC, VL.DESC, TOT.DESC, TOTAL.
-NUM = r"(?:[0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+)(?:,[0-9]+)?"
+NUM = r"(?:[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]+)?|[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]+|[0-9]+(?:[,.][0-9]+)?)"
 ITEM = re.compile(rf"^(\d+)\s+.+?\s+({NUM})\s+{NUM}\s+{NUM}\s+{NUM}\s*%\s+{NUM}\s+{NUM}\s+{NUM}$")
 
 

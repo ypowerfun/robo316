@@ -9,8 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event, Thread
 
-from detector import ActiveLoading, Desktop, FocusLost, Loading, ModalOpen, Stopped, loading_text, normalized, quantity_matches
-from input_reader import ROOT, cnpj_digits, code, load_clients
+from detector import ActiveLoading, Desktop, FocusLost, Loading, ModalOpen, Stopped, loading_text, normalized
+from input_reader import ROOT, cnpj_digits, code, load_clients, quantity_entry, quantity_matches
 
 
 def code_version():
@@ -180,7 +180,7 @@ def select_customer(ui, key):
             raise TimeoutError(f"Cliente {key} após Enter. Última leitura: {reason}.") from exc
 
 
-def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER"):
+def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER", log=None):
     def fields():
         if ui.modal():
             raise ModalOpen("Mensagem inesperada durante o carregamento do cadastro.")
@@ -188,11 +188,17 @@ def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER"):
     old_key, old_detail = ui.until(fields, f"campos de {key_field} disponíveis")
     last = ""
     cleared = not old_detail
+    last_observation = None
     def loaded():
-        nonlocal cleared, last
+        nonlocal cleared, last, last_observation
         current_key, detail = fields()
         last = f"código lido {current_key!r}, descrição {detail[:60]!r}"
-        if loading_text(detail):
+        observation = current_key, bool(detail.strip()), loading_text(detail)
+        if log and observation != last_observation:
+            log("leitura do produto após Enter", solicitado=key, codigo_lido=current_key,
+                descricao_presente=observation[1], carregando=observation[2])
+            last_observation = observation
+        if observation[2]:
             cleared = True
             raise ActiveLoading("Cadastro em carregamento.")
         if sum(c.isalnum() for c in detail) < 2:
@@ -202,7 +208,9 @@ def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER"):
             return False
         if old_key != key and not cleared and normalized(detail) == normalized(old_detail):
             return False
-        return detail
+        # O texto gráfico pode variar entre capturas da mesma descrição.
+        # As duas leituras devem confirmar o mesmo código com o cadastro carregado.
+        return key if key_field == "produto" else detail
     if key_field == "produto":
         ui.fill(screen, key_field, key, commit=commit)
     else:
@@ -386,9 +394,11 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
         detail = {"indice": index, "produto": item.product, "quantidade": str(item.qty), "linha": item.line}
         try:
             log("incluindo item", **detail)
-            lookup(ui, "itens", "produto", item.product, "descricao")
+            lookup(ui, "itens", "produto", item.product, "descricao", log=log)
             log("produto carregado", **detail)
-            ui.write("itens", "quantidade", format(item.qty, "f").replace(".", ","), numeric=True)
+            # Conferir ainda no editor: após sair dele a máscara de seis casas
+            # pode ocultar parte da quantidade em campos estreitos do GraphOn.
+            ui.write("itens", "quantidade", quantity_entry(item.qty), numeric=True)
             log("quantidade conferida", **detail)
             def item_ready():
                 return (ui.read("itens", "produto") == item.product

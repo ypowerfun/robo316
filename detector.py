@@ -1,6 +1,5 @@
 """Adaptador Windows. As coordenadas são relativas ao retângulo de cada janela."""
 from contextlib import contextmanager
-from decimal import Decimal, InvalidOperation
 import ctypes
 import csv
 import io
@@ -8,7 +7,7 @@ import json
 import re
 import time
 
-from input_reader import ROOT, cnpj_digits, plain
+from input_reader import ROOT, cnpj_digits, plain, quantity, quantity_matches
 from ocr import recognize
 
 
@@ -30,15 +29,8 @@ def read_ocr_field(field, text):
     return match[1] if match else text
 
 
-def quantity_matches(text, expected):
-    try:
-        return Decimal(text.replace(",", ".")) == Decimal(expected)
-    except InvalidOperation:
-        return False
-
-
 def customer_field_ocr(image, field, cfg):
-    from PIL import ImageOps, ImageStat
+    from PIL import Image, ImageOps, ImageStat
     gray = image.convert("L")
     w,h = gray.size
     # Elimina linhas de moldura inteiras, sem cortar dígitos alinhados à direita.
@@ -65,7 +57,7 @@ def customer_field_ocr(image, field, cfg):
     if not bounds:
         return ""
     glyphs = ink.crop(bounds)
-    if field == "produto":
+    if field in ("produto", "quantidade"):
         # O cursor de edição pisca ao lado dos dígitos e pode ser lido como 1.
         # Remover somente um traço vertical que ultrapasse o texto nas duas pontas.
         right = glyphs.width
@@ -78,7 +70,30 @@ def customer_field_ocr(image, field, cfg):
                 glyphs = digits.crop(box)
     line = ImageOps.expand(ImageOps.invert(glyphs), border=5, fill=255)
     text = recognize(line.resize((line.width*3, line.height*3)), cfg, layout=7)
-    return read_ocr_field(field, text.strip())
+    value = read_ocr_field(field, text.strip())
+    if field == "produto" and not value.isdecimal():
+        # O limiar binário pode fechar os espaços de dígitos pequenos (8 e 3).
+        # Reler em tons de cinza preserva o desenho original.
+        padded = ImageOps.expand(gray, border=6, fill=255)
+        zoom = padded.resize((padded.width*3, padded.height*3), Image.Resampling.LANCZOS)
+        return read_ocr_field(field, recognize(zoom, cfg, layout=7).strip())
+    return value
+
+
+def product_edit_image(image, nominal_width):
+    """Inclui o último dígito quando a moldura está além do recorte calibrado."""
+    gray = image.convert("L")
+    h = gray.height
+    # A borda direita do edit separa o fundo claro de uma faixa vertical
+    # uniforme. Um dígito pode tocar a margem, mas não ocupa toda a altura.
+    top, bottom = 2, h-2
+    if bottom > top:
+        for x in range(max(2, nominal_width-1), gray.width):
+            column = gray.crop((x, top, x+1, bottom))
+            lo, hi = column.getextrema()
+            if hi-lo <= 6 and hi <= 248:
+                return image.crop((0, 0, x, h))
+    return image.crop((0, 0, nominal_width, h))
 
 
 def branch_code_ocr(image, cfg):
@@ -326,7 +341,9 @@ class Desktop:
             now = time.monotonic()
             total_waited = getattr(self, "focus_wait_seconds", 0.0)
             if total_waited != waited:
-                progress_at, since = now, now
+                # Descontar exclusivamente o período em que o foco esteve suspenso.
+                progress_at = min(now, progress_at + total_waited - waited)
+                since = now
                 waited = total_waited
             self.check()
             if value and (not stable or (value == last and now-since >= self.cfg.get("estabilidade", 0.45))):
@@ -388,14 +405,24 @@ class Desktop:
     def foreground(self):
         try:
             return self.active_window()
-        except FocusLost:
+        except FocusLost as exc:
             if self.recovering_focus:
                 raise
+            reason = str(exc)
         # Suspender a entrada, sem repetir a operação que provocou a troca.
         window = self.hwnd
         expected = self.order_number
         message = f"retorno à 316, pedido {expected}" if expected else "retorno à janela vinculada da 316"
-        self.waiting(message)
+        self.waiting(f"{message} ({reason})" if reason else message)
+        last_reason = reason
+
+        def pending(reason):
+            nonlocal last_reason
+            if reason != last_reason:
+                self.waiting(f"{message} ({reason})")
+                last_reason = reason
+            return False
+
         def resumed():
             if not self.gui.IsWindow(window):
                 raise RuntimeError("A janela vinculada da 316 foi fechada durante a espera.")
@@ -404,15 +431,18 @@ class Desktop:
                 if active != window:
                     if not expected and self.gui.GetWindow(active, 4) == window:
                         return active  # O fluxo do diálogo confere a pergunta antes da ação.
-                    return False
+                    return pending("outra janela em primeiro plano")
                 if expected:
-                    if self.modal() or self.read("cabecalho", "pedido") != expected:
-                        return False
+                    if self.modal():
+                        return pending("mensagem aberta na 316")
+                    number = self.read("cabecalho", "pedido")
+                    if number != expected:
+                        return pending(f"número em tela {number!r}")
                     if self.order_tab and not self.tab_ready(self.order_tab):
-                        return False
+                        return pending(f"aguardando a aba {self.order_tab}")
                 return active
-            except (FocusLost, ModalOpen):
-                return False
+            except (FocusLost, ModalOpen, Loading) as exc:
+                return pending(str(exc))
         started = time.monotonic()
         self.recovering_focus = True
         try:
@@ -439,7 +469,7 @@ class Desktop:
         if not self.matches_process(h) or h in self.other_selections or other_form:
             if self.expected_screen:
                 raise ActiveLoading("Aguardando a janela vinculada da 316 voltar ao primeiro plano.")
-            raise FocusLost("A rotina perdeu o foco. Execução interrompida.")
+            raise FocusLost("outra janela em primeiro plano")
         if loading_text(title):
             raise ActiveLoading("O WinThor informa carregamento.")
         if ctypes.windll.user32.IsHungAppWindow(ctypes.c_void_p(h)):
@@ -513,13 +543,26 @@ class Desktop:
         if any(s in cls for s in ("edit", "combo", "memo", "mask")):
             # WM_GETTEXT também lê controles nativos de outro processo.
             return self.native.text(child).strip()
-        image = self.grab(box)
+        if field == "produto":
+            l, t, r, b = box
+            image = product_edit_image(self.grab((l, t, r+6, b)), r-l)
+        else:
+            image = self.grab(box)
         if field in ("filial", "filial_nf"):
             return branch_code_ocr(image, self.cfg)
-        if field == "produto":
-            code = customer_field_ocr(image, field, self.cfg)
-            if re.fullmatch(r"[0-9]+", code):
-                return code
+        if screen == "itens" and field in ("produto", "quantidade", "descricao"):
+            # A moldura do edit no GraphOn pode ser lida como "|" antes da quantidade.
+            # Preservar a borda direita, onde os números ficam alinhados.
+            inner = image.crop((2, 2, image.width, image.height-1))
+            value = customer_field_ocr(inner, field, self.cfg)
+            if field == "quantidade":
+                try:
+                    quantity(value, allow_zero=True)
+                    return value
+                except ValueError:
+                    pass  # Tentar a leitura do recorte original.
+            elif field == "descricao" or value.isdecimal():
+                return value
         if field == "pedido":
             return order_number_ocr(image, self.cfg)
         if field == "contador":
@@ -715,11 +758,15 @@ class Desktop:
         def matches():
             nonlocal actual
             observed = self.read(screen, field)
+            if numeric:
+                correct = quantity_matches(observed, quantity(value))
+                if not correct and observed != actual:
+                    self.waiting(f"{field} solicitada {value!r}, leitura em tela {observed!r}")
+                actual = observed
+                return correct
             if commit_tab and observed != value and observed != actual:
                 self.waiting(f"{field} após Tab: solicitado {value!r}, lido {observed!r}")
             actual = observed
-            if numeric:
-                return quantity_matches(actual, value.replace(",", "."))
             if field not in OCR_CODE_FIELDS:
                 # Texto livre: conferir todas as letras e dígitos, sem depender dos espaços lidos.
                 return text_key(actual) == text_key(value)

@@ -61,6 +61,45 @@ class Inputs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "linha 3"):
                 read_batch([path])
 
+    def test_quantidades_equivalentes_e_fracoes_ate_a_grade(self):
+        from input_reader import pdf_order, quantity, quantity_entry, quantity_matches
+        for raw, typed in [("200", "200"), ("200,00", "200"), ("200.00", "200"),
+                           ("200,000000", "200"), ("1.250,50", "1250,5"),
+                           ("1,250.50", "1250,5"), ("2,750000", "2,75"), (1e-6, "0,000001")]:
+            with self.subTest(raw=raw):
+                amount = quantity(raw)
+                self.assertEqual(quantity_entry(amount), typed)
+                self.assertTrue(quantity_matches(typed, amount))
+                self.assertTrue(quantity_matches(format(amount, ".6f").replace(".", ","), amount))
+
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "distribuicao.csv"
+            file.write_text("FL SAIDA;COD;58\n12;101;200,00\n12;102;200.00\n12;103;2,7500")
+            order, = read_batch([file])
+            ui = Simulated316()
+            amounts = []
+            click = ui.click_field
+            def collect(screen, field, **options):
+                if field == "incluir":
+                    amounts.append(ui.fields["quantidade"])
+                click(screen, field, **options)
+            ui.click_field = collect
+            with sqlite3.connect(":memory:") as db:
+                process_order(ui, order, "12", "12", settings(), History(db), {"criados": []}, Mock())
+            self.assertEqual(amounts, ["200", "200", "2,75"])
+            self.assertEqual(ui.keys[-1], "F9")
+            file.write_text('FILIAL,PRODUT,QTD\n58,101,"2,75"')
+            self.assertEqual(read_batch([file])[0].items[0].qty, Decimal("2.75"))
+            file.write_text('FILIAL,PRODUT,QTD\n58,101,2,75')
+            with self.assertRaisesRegex(ValueError, "linha 2"):
+                read_batch([file])
+
+        with pdfplumber.open(PDF) as pdf:
+            original = pdf.pages[0].extract_text(x_tolerance=1)
+        text = original.replace(" 1,00 10,00", " 200.00 10,00").replace("TOTAL: 3,00", "TOTAL: 600.00")
+        parsed = pdf_order([(1, text, "PDF texto")], PDF, load_clients(BASE), settings())
+        self.assertEqual([item.qty for item in parsed.items], [Decimal(200)] * 3)
+
     def test_quantidade_com_ponto_de_milhar_e_ambigua(self):
         from input_reader import quantity
         self.assertEqual(quantity("1.000,00"), 1000)
