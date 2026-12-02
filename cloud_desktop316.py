@@ -1,0 +1,413 @@
+"""Operação dentro da janela publicada pelo AppController na sessão do usuário."""
+import os
+import re
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+
+from detector import ActiveLoading, Desktop, Loading, ModalOpen, loading_text, normalized
+from graphon import cloud_form, fits, grab, screen_name, words
+from ocr import recognize
+
+
+@dataclass(frozen=True)
+class Dialog:
+    hwnd: int
+    rect: tuple
+    kind: str
+    message: str
+    yes_point: tuple | None = None
+
+
+def dialog_kind(message, rules):
+    text = normalized(message)
+    for key in ("estoque", "frete", "gravar", "bloqueios"):
+        phrases = rules[key] if key == "estoque" else [rules[key]]
+        if all(normalized(p) in text for p in phrases):
+            return key
+    if re.search(rules["numero"], message, re.I) and re.search(rules["recibo_final"], text):
+        return "recibo"
+    if re.search(r"\b(?:CONFIRMACAO|ADVERTENCIA|ATENCAO|ERRO|AVISO|INFORMACAO)\b", text) and re.search(
+            r"\b(?:OK|SIM|FECHAR|CONTINUAR|NAO)\b", text):
+        return "desconhecido"
+    return "carregando" if loading_text(message) else ""
+
+
+def freight_confirmation(image, origin, hwnd, phrase, cfg):
+    """Confere a pergunta e o rótulo dentro dos botões desenhados pelo WinThor."""
+    from PIL import Image
+    gray = image.convert("L")
+    width, height = gray.size
+    edges = gray.point(lambda v: 1 if v <= 145 else 0).tobytes()
+    # As bordas inferiores dos botões Sim e Não formam dois segmentos vizinhos.
+    # Usar as bordas permite que o aviso abra em qualquer posição no monitor.
+    button_edge = re.compile(rb"(?<!\x01)\x01{59,85}(?!\x01)")
+    def line(box):
+        crop = gray.crop(box)
+        zoom = crop.resize((crop.width * 4, crop.height * 4), Image.Resampling.LANCZOS)
+        return normalized(recognize(zoom, cfg, layout=7))
+    expected = normalized(phrase).replace(" ", "")
+    for y in range(79, height):
+        row = edges[y * width:(y + 1) * width]
+        runs = [m.span() for m in button_edge.finditer(row)]
+        for (left, end), (start, right) in zip(runs, runs[1:]):
+            if not (2 <= start - end <= 15 and abs((end - left) - (right - start)) <= 7):
+                continue
+            mid = (left + end) // 2
+            if line((mid-18, y-18, mid+18, y-4)) != "SIM":
+                continue
+            prompt = line((left+7, y-79, right+36, y-52))
+            prompt = prompt.replace(" ", "").rstrip("?").replace("ALTERAR0TIPO", "ALTERAROTIPO")
+            if prompt == expected:
+                x0, y0 = origin
+                rect = (x0+left, y0+y-79, x0+right+36, y0+y+1)
+                return Dialog(hwnd, rect, "frete", phrase, (x0+mid, y0+y-12))
+    return None
+
+
+class CloudDesktop(Desktop):
+    def __init__(self, cfg, stop, initial):
+        super().__init__(cfg, stop)
+        self.form = initial
+        self.hwnd, self.pid = initial.hwnd, initial.pid
+        self.dialog_cache = None
+        self.selection = initial
+        self.connection = self.controller(initial.pid)
+        self.excluded = set()
+        self.switch_sent = False
+        self.next_scan = 0
+
+    def attach(self):
+        initial = self.form
+        self.check()
+        if not self.gui.IsWindow(initial.hwnd) or not self.matches_process(initial.hwnd):
+            raise RuntimeError("A janela vinculada do AppController foi fechada.")
+        root = self.gui.GetAncestor(self.hwnd, 2)
+        if not self.gui.IsWindowEnabled(root):
+            raise RuntimeError("A sessão GraphOn está aguardando uma caixa de diálogo.")
+        if self.gui.IsIconic(root):
+            self.gui.ShowWindow(root, 9)
+        self.gui.SetForegroundWindow(root)
+        self.until(lambda: self.gui.GetForegroundWindow() == root, "foco do AppController", timeout=self.cfg["tempo_limite"])
+        self.wait_main("selecao")
+        if self.hwnd != initial.hwnd:
+            raise RuntimeError("A seleção em foco mudou. Confira a janela ao lado do painel.")
+
+    def controller(self, pid):
+        # Vincular auxiliares ao mesmo AppController, inclusive se houver duas conexões.
+        try:
+            proc = self.psutil.Process(pid)
+            for ancestor in [proc, *proc.parents()]:
+                if ancestor.name().casefold() == "appcontroller.exe":
+                    return ancestor.pid, ancestor.create_time()
+        except (self.psutil.NoSuchProcess, self.psutil.AccessDenied):
+            pass
+        return None
+
+    def same_connection(self, pid):
+        return pid == self.pid or bool(self.connection and self.controller(pid) == self.connection)
+
+    @contextmanager
+    def follow_window(self, screen):
+        from dock import survey
+        self.switch_sent = False
+        self.next_scan = 0
+        # Uma venda que já existia antes do F10 não pode receber os itens deste lote.
+        if screen != self.form.screen:
+            forms = survey(self.flow, self.cfg)[2]
+            self.excluded = {(f.pid, f.hwnd) for f in forms if f.cloud and f.screen == screen
+                             and (screen != "selecao" or (f.pid, f.hwnd) !=
+                                  (self.selection.pid, self.selection.hwnd))}
+        else:
+            self.excluded = set()
+        try:
+            with super().follow_window(screen):
+                yield
+        finally:
+            self.excluded.clear()
+            self.switch_sent = False
+
+    def key(self, screen, key):
+        super().key(screen, key)
+        if ((screen == "selecao" and self.expected_screen == "pedido")
+                or (screen == "cabecalho" and self.expected_screen == "selecao" and key == self.flow["abas"]["fechar"])):
+            self.switch_sent = True
+
+    def target_allowed(self, form):
+        if (form.pid, form.hwnd) in self.excluded or form.hwnd in self.other_selections:
+            return False
+        if (form.pid, form.hwnd, form.screen) == (self.form.pid, self.form.hwnd, self.form.screen):
+            return True
+        if self.expected_screen != form.screen:
+            return False
+        if form.screen == "pedido":
+            return self.switch_sent
+        # Na consulta do cliente a seleção continua sendo a que iniciou o lote.
+        return self.form.screen == "pedido" or form.hwnd == self.selection.hwnd
+
+    def bind_form(self, form):
+        self.form, self.hwnd, self.pid = form, form.hwnd, form.pid
+        if form.screen == "selecao":
+            self.selection = form
+
+    def hit_belongs(self, hit, parent, pos):
+        if super().hit_belongs(hit, parent, pos):
+            return True
+        if not hit or parent != self.form.hwnd:
+            return False
+        gui = self.gui
+        root = gui.GetAncestor(parent, 2)
+        if root != gui.GetForegroundWindow() or gui.GetAncestor(hit, 2) != root:
+            return False
+        if self.process.GetWindowThreadProcessId(hit)[1] != self.form.pid:
+            return False
+        l,t,r,b = self.form.rect
+        if not (l <= pos[0] < r and t <= pos[1] < b):
+            return False
+        # Alguns proxies expõem o título no filho e a superfície de entrada no contêiner.
+        if gui.IsChild(hit, parent):
+            return True
+        # Aceitar apenas uma superfície irmã sem título, com o mesmo retângulo publicado.
+        # Um diálogo, outra venda ou o painel sobreposto continua bloqueando o ponto.
+        if gui.GetParent(hit) != gui.GetParent(parent) or gui.GetWindowText(hit):
+            return False
+        if gui.GetClassName(hit) != gui.GetClassName(parent):
+            return False
+        rect = gui.GetWindowRect(hit)
+        return max(abs(a-b) for a,b in zip(rect,self.form.rect)) <= 2
+
+    def foreground(self):
+        self.check()
+        root = self.gui.GetForegroundWindow()
+        if not root:
+            raise Loading("Aguardando a próxima janela da 316.")
+        pid = self.process.GetWindowThreadProcessId(root)[1]
+        if self.expected_screen and self.panel_in_front(root):
+            # O painel pode voltar à frente quando a janela publicada é substituída.
+            self.restore_from_panel()
+            raise Loading("Aguardando a ativação da rotina 316.")
+        if pid != self.pid and self.expected_screen and self.same_connection(pid):
+            form = self.current_form(root)
+            if form and self.target_allowed(form):
+                self.bind_form(form)
+        if self.gui.IsWindow(self.hwnd) and self.gui.IsWindowVisible(self.hwnd) and self.gui.IsChild(root, self.hwnd):
+            if self.switch_sent and self.expected_screen != self.form.screen:
+                form = self.current_form(root)
+                if form and form.screen == self.expected_screen and self.target_allowed(form):
+                    self.bind_form(form)
+            l,t,r,b = self.gui.GetWindowRect(self.hwnd)
+            visible = self.gui.WindowFromPoint((l+18,t+15))
+            if self.hit_belongs(visible, self.hwnd, (l+18,t+15)):
+                return self.checked_foreground(self.hwnd)
+        return self.checked_foreground(root)
+
+    def panel_in_front(self, hwnd):
+        return (hwnd and self.process.GetWindowThreadProcessId(hwnd)[1] == os.getpid()
+                and self.gui.GetWindowText(hwnd) == "Pedido automático · 316")
+
+    def restore_from_panel(self):
+        from dock import survey
+        if time.monotonic() < self.next_scan:
+            return
+        self.next_scan = time.monotonic() + 0.65
+        forms = survey(self.flow, self.cfg)[2]
+        screen = self.expected_screen if self.switch_sent else self.form.screen
+        candidates = [f for f in forms if f.cloud and f.screen == screen and self.same_connection(f.pid)
+                      and self.target_allowed(f) and self.gui.IsWindowEnabled(f.hwnd)]
+        if not candidates and self.form.screen == "pedido" and self.expected_screen == "selecao":
+            # O recibo também pode fechar a venda diretamente, antes de precisar do F9.
+            candidates = [f for f in forms if f.cloud and (f.pid, f.hwnd, f.screen) ==
+                          (self.selection.pid, self.selection.hwnd, "selecao")
+                          and self.target_allowed(f) and self.gui.IsWindowEnabled(f.hwnd)]
+        if len(candidates) != 1:
+            return
+        root = self.gui.GetAncestor(candidates[0].hwnd, 2)
+        if self.gui.IsWindowEnabled(root) and not self.gui.IsIconic(root):
+            # Confirmar que ninguém mudou para outro aplicativo durante a sondagem.
+            active = self.gui.GetForegroundWindow()
+            if self.panel_in_front(active):
+                try:
+                    self.gui.SetForegroundWindow(root)
+                except self.gui.error:
+                    pass  # O Windows pode negar ativação. A próxima leitura verificará o foco.
+
+    def current_form(self, h):
+        # O GraphOn pode publicar a venda como outro filho do contêiner.
+        rect = self.gui.GetWindowRect(h)
+        title = self.gui.GetWindowText(h)
+        pid = self.process.GetWindowThreadProcessId(h)[1]
+        preferred = self.expected_screen if self.switch_sent else None
+        if self.form.embedded and h == self.form.hwnd and preferred in (None, self.form.screen):
+            l,t,r,b = self.form.rect
+            if self.gui.IsWindowVisible(h) and rect[0]<=l and rect[1]<=t and rect[2]>=r and rect[3]>=b:
+                from graphon import painted_header
+                state = painted_header(grab((l,t,r,t+35)), self.cfg, self.flow)
+                if state == self.form.screen:
+                    return self.form
+        # Uma mudança de aba publicada pode substituir o HWND filho dentro do mesmo cliente.
+        if self.gui.GetAncestor(h, 2) == h:
+            candidates = []
+            for child in self.native.descendants(h):
+                if child in self.other_selections:
+                    continue
+                caption = self.gui.GetWindowText(child)
+                if screen_name(caption, self.flow):
+                    box = self.gui.GetWindowRect(child)
+                    point_hwnd = self.gui.WindowFromPoint((box[0]+18,box[1]+15))
+                    visible = point_hwnd == child or (point_hwnd and self.gui.IsChild(child, point_hwnd))
+                    if visible and box[2]-box[0] >= 350 and box[3]-box[1] >= 250:
+                        child_pid = self.process.GetWindowThreadProcessId(child)[1]
+                        if self.same_connection(child_pid):
+                            candidate = cloud_form(child, child_pid, caption, box, self.flow, self.cfg)
+                            if self.target_allowed(candidate):
+                                candidates.append(candidate)
+            preferred_forms = [f for f in candidates if f.screen == self.expected_screen]
+            choices = preferred_forms or candidates
+            if len(choices) == 1:
+                return choices[0]
+            if choices:
+                raise Loading("Mais de um formulário da 316 visível na conexão.")
+        return cloud_form(h, pid, title, rect, self.flow, self.cfg, preferred=preferred)
+
+    def title_is(self, hwnd, screen):
+        if not hwnd:
+            return False
+        form = self.current_form(hwnd)
+        if form and form.screen == ("selecao" if screen == "selecao" else "pedido"):
+            if not self.target_allowed(form):
+                raise Loading("Aguardando a janela do pedido vinculado.")
+            self.bind_form(form)
+            return True
+        return False
+
+    def main(self, screen):
+        h = self.foreground()
+        if not self.gui.IsWindowEnabled(h):
+            raise Loading("Formulário temporariamente desabilitado.")
+        if not self.title_is(h, screen):
+            if self.modal() is None:
+                raise Loading("A sessão ainda está mudando de tela.")
+            raise ModalOpen(f"Mensagem sobre a tela {screen} no AppController.")
+        if not self.gui.IsWindowEnabled(self.hwnd):
+            raise Loading("A venda aguarda o fechamento de uma mensagem.")
+        return self.hwnd
+
+    def wait_main(self, screen):
+        from dock import position
+        self.until(lambda: self.ready_form(screen), screen, stable=True)
+        box = self.form.rect if self.form.embedded else None
+        position(self.hwnd, move_form=False, rect=box)
+        return self.hwnd
+
+    def mapped_box(self, h, screen, field):
+        if not self.form.embedded:
+            return super().mapped_box(h, screen, field)
+        rect = self.form.rect
+        spec = self.flow["telas"][screen]
+        if not fits(rect, spec["tamanho"], self.flow["tolerancia_tamanho_px"]):
+            raise RuntimeError(f"Confira a calibração de {screen} na sessão GraphOn.")
+        a,b,c,d = spec["campos"][field]
+        return rect[0]+a, rect[1]+b, rect[0]+c, rect[1]+d
+
+    def modal(self):
+        h = self.foreground()
+        separate = h != self.hwnd
+        if separate:
+            # Um novo formulário 316 também pode ser apresentado com outro HWND.
+            if self.current_form(h):
+                return None
+            bounds = self.gui.GetWindowRect(h)
+        else:
+            l,t,r,b = self.form.rect
+            # Exclui cabeçalho, atalhos e rodapé: o número de pedido nessas áreas
+            # não representa uma confirmação de gravação.
+            bounds = l+5, t+52, r-5, b-52
+        if bounds[2]<=bounds[0] or bounds[3]<=bounds[1]:
+            return None
+        image = grab(bounds).convert("L")
+        stamp = (h, bounds, hash(image.tobytes()))
+        if self.dialog_cache and self.dialog_cache[0] == stamp:
+            dialog = self.dialog_cache[1]
+            if dialog and dialog.kind == "carregando":
+                raise ActiveLoading("O AppController está carregando.")
+            return dialog
+        rules = self.flow["dialogos"]
+        caption = self.gui.GetWindowText(h) if separate else ""
+        native_text = ""
+        if separate:
+            native_text = "\n".join([caption, *(self.native.text(c) for c in self.native.descendants(h))])
+        kind = dialog_kind(native_text, rules)
+        text = native_text
+        if not kind or kind == "desconhecido":
+            text = caption + "\n" + recognize(image, self.cfg, layout=11)
+            kind = dialog_kind(text, rules)
+            # O OCR de página pode fundir palavras, trocar o artigo por zero e
+            # omitir o Sim dentro do retângulo pontilhado de foco do GraphOn.
+            hint = normalized(text)
+            if (separate and image.width <= 360 or
+                    "ENTREGA" in hint and ("DESEJ" in hint or "ALTERAR" in hint)):
+                freight = freight_confirmation(image, bounds[:2], h, rules["frete"], self.cfg)
+                if freight:
+                    self.dialog_cache = (stamp, freight)
+                    return freight
+            if (separate and not kind or kind == "desconhecido"):
+                enlarged = image.resize((image.width*2, image.height*2))
+                alternative = caption + "\n" + recognize(enlarged, self.cfg, layout=11)
+                specific = dialog_kind(alternative, rules)
+                if specific and specific != "desconhecido":
+                    text, kind = alternative, specific
+        if separate and not text.strip():
+            raise Loading("Aguardando o conteúdo do diálogo.")
+        dialog = Dialog(h, bounds, kind or "desconhecido", text) if kind or separate else None
+        self.dialog_cache = (stamp, dialog)
+        if kind == "carregando":
+            raise ActiveLoading("O AppController está carregando.")
+        return dialog
+
+    def modal_text(self, dialog, use_ocr=False):
+        current = self.modal()
+        if not current or (current.hwnd,current.kind,current.rect) != (dialog.hwnd,dialog.kind,dialog.rect):
+            raise RuntimeError("O diálogo remoto mudou.")
+        return current.message
+
+    def is_blocks(self, dialog):
+        return dialog.kind == "bloqueios"
+
+    def button(self, dialog, labels):
+        accepted = {normalized(v) for v in labels}
+        def locate():
+            self.modal_text(dialog)
+            if dialog.yes_point and accepted == {"SIM"}:
+                return dialog.yes_point
+            if dialog.hwnd != self.hwnd:
+                buttons = [c for c in self.native.descendants(dialog.hwnd)
+                           if "button" in self.gui.GetClassName(c).lower()
+                           and normalized(self.native.text(c)) in accepted]
+                if buttons:
+                    if len(buttons) == 1 and self.gui.IsWindowEnabled(buttons[0]):
+                        return self.center(self.gui.GetWindowRect(buttons[0]))
+                    return False
+            l,t,r,b = dialog.rect
+            image = grab(dialog.rect)
+            zoom = 2
+            tokens = words(image.resize((image.width*zoom, image.height*zoom)), self.cfg)
+            points = [(l+(x+w//2)//zoom,t+(y+h//2)//zoom) for word,x,y,w,h in tokens
+                      if normalized(word).strip("[]|().:_") in accepted]
+            if not points and dialog.kind == "frete" and accepted == {"SIM"}:
+                detected = freight_confirmation(image, (l,t), dialog.hwnd, self.flow["dialogos"]["frete"], self.cfg)
+                if detected:
+                    self.modal_text(dialog)
+                    return detected.yes_point
+            if len(points) == 1:
+                self.modal_text(dialog)
+                return points[0]
+            return False
+        point = self.until(locate, "botão " + "/".join(labels))
+        self.click(point, dialog.hwnd)
+        def closed():
+            next_dialog = self.modal()
+            return not next_dialog or (next_dialog.hwnd,next_dialog.kind) != (dialog.hwnd,dialog.kind)
+        self.until(closed, "fechamento da mensagem no AppController")
+
+    def type_character(self, char):
+        self.native.remote_character(char)

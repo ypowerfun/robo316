@@ -1,0 +1,52 @@
+PEDIDO 316 ENQUANTO VOCÊ USA O MESMO PC
+
+Windows 11 Home Single Language, Pro e Enterprise — máquina virtual
+
+1. Prepare uma vez uma máquina virtual Windows no VirtualBox deste PC. É preciso
+   ter virtualização habilitada, espaço e memória para os dois sistemas, uma
+   instalação de Windows licenciada para a VM e acesso à rede da TOTVS no convidado.
+   No VirtualBox, use Novo, escolha sua ISO do Windows e conclua a instalação.
+2. Dentro da VM, instale o GraphOn AppController fornecido pela sua TI. Copie
+   a pasta completa do robô (com o .exe, runtime, dados, configurações e a pasta
+   execucoes da instalação anterior, com o lote encerrado) para uma pasta local.
+   Use essa instalação para os lotes seguintes. Para enviar documentos, use uma
+   pasta compartilhada do VirtualBox com as Adições para Convidado instaladas.
+   Mantenha um caminho fixo para as planilhas. Para uma planilha sem número de
+   origem, mudar o caminho muda sua identificação no histórico. Ao migrar,
+   confira pedidos antigos antes de reapresentar arquivos.
+3. No Windows principal, abra "Abrir sessao separada.cmd", escolha Máquina
+   virtual e selecione a VM preparada. Dentro dela, abra "Dentro da VM - iniciar
+   WinThor e robo.cmd". O atalho inicia o painel e o cliente GraphOn no endereço
+   da TOTVS usado pela sua empresa. Se já abriu o WinThor dentro da VM, abra
+   apenas "Pedido Automatico 316.exe" ali para usar a mesma conexão.
+4. Faça login dentro da VM, abra a 316, selecione os arquivos e as filiais no
+   painel, confira a prévia e clique em "Iniciar pedido automático". Volte para
+   os seus aplicativos do Windows principal. O mouse e o teclado físicos ficam
+   livres. A VM deve permanecer ligada, com o desktop desbloqueado, a rede ativa
+   e a 316 visível dentro dela. Use resolução suficiente para a janela da 316
+   e o painel (por exemplo, 1440 x 900) e escala de 100% para o perfil padrão.
+5. Para parar, abra a janela da VM e use Parar, Esc ou Ctrl+Shift+Q dentro dela.
+   O resultado e os números criados aparecem no painel da VM. Logs, imagens de
+   erro e histórico ficam em execucoes na instalação dentro da VM.
+
+Windows Pro e Enterprise — alternativa com Área Restrita do Windows
+
+1. Em Recursos do Windows, habilite Área Restrita do Windows e reinicie se
+   solicitado. Use "Abrir sessao separada.cmd" e escolha Área Restrita.
+2. No primeiro uso, selecione o instalador oficial do GraphOn (.exe ou .msi).
+   Coloque os novos pedidos na pasta entrada316 que o iniciador abre. O painel
+   encontra esses arquivos em C:\Entrada316 dentro da Área Restrita.
+3. O Windows prepara uma sessão temporária. Conclua a instalação do GraphOn
+   dentro dela e clique em OK. O painel e a conexão TOTVS abrem nessa sessão.
+   Faça login, abra a 316 e inicie o pedido pelo painel. Deixe a janela da Área
+   Restrita aberta em tamanho normal e alterne para os aplicativos do Windows
+   principal. Para parar, use o painel ou os atalhos dentro da Área Restrita.
+4. Aguarde o resumo antes de fechar a Área Restrita. A sessão é descartada ao
+   fechar; o instalador fica guardado para a próxima sessão. Os registros e o
+   histórico ficam na pasta execucoes do robô no Windows principal. Use a
+   mesma pasta entrada316 e o mesmo nome de arquivo ao retomar um lote.
+
+O modo direto do executável continua disponível para trabalhar na 316 no seu
+desktop atual. Como o GraphOn publica uma tela gráfica, nesse modo os comandos
+dependem do foco da 316. Para usar outros apps durante o lote, inicie o pedido
+na sessão separada. A autenticação do GraphOn é feita pelo próprio usuário.

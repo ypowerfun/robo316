@@ -1,0 +1,314 @@
+"""Leitura de lotes de transferência para o WinThor 316."""
+import argparse
+import csv
+import hashlib
+import io
+import json
+import os
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from decimal import Decimal
+from pathlib import Path
+
+import pdfplumber
+from openpyxl import load_workbook
+
+from ocr import recognize
+
+ROOT = Path(__file__).resolve().parent
+
+
+def settings():
+    return json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+
+
+def plain(value):
+    return "".join(c for c in unicodedata.normalize("NFKD", str(value)) if not unicodedata.combining(c)).upper()
+
+
+def string(value):
+    return "" if value is None else str(value).strip()
+
+
+def code(value, branch=False):
+    value = string(value).upper()
+    if not re.fullmatch(r"[0-9]+[A-Z]?" if branch else r"[0-9]+", value):
+        raise ValueError(f"Código inválido: {value!r}")
+    return value
+
+
+def quantity(value):
+    value = string(value)
+    if "," in value and re.fullmatch(r"(?:\d+|\d{1,3}(?:\.\d{3})+),\d+", value):
+        value = value.replace(".", "").replace(",", ".")
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", value) or Decimal(value) <= 0:
+        raise ValueError(f"Quantidade inválida: {value!r}")
+    return Decimal(value)
+
+
+def shortcut(value):
+    key = string(value).upper()
+    if not re.fullmatch(r"F(?:[1-9]|1[0-2])|ENTER", key):
+        raise ValueError(f"Atalho de início inválido: {key!r}")
+    return key
+
+
+def cnpj_digits(value):
+    text = string(value)
+    if re.fullmatch(r"(?:[0-9]{14}|[0-9]{2}\.[0-9]{3}\.[0-9]{3}/[0-9]{4}-[0-9]{2})", text):
+        return re.sub(r"\D", "", text)
+    return ""
+
+
+def load_clients(path, *, tax_ids=None):
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        rows = iter(workbook.active.values)
+        columns = [plain(x).strip() for x in next(rows, ())]
+        if columns[:2] != ["CLIENTE", "CODIGO"]:
+            raise ValueError("Base de clientes: esperado Cliente na coluna A e Código na B.")
+        clients = {}
+        tax_column = next((i for i,c in enumerate(columns) if c in ("CGC","CNPJ","CNPJ/CPF")), None)
+        by_client, by_tax = {}, {}
+
+        for n, row in enumerate(rows, 2):
+            if not any(string(x) for x in row):
+                continue
+            dest, branch = code(row[0]), code(row[1], branch=True)
+            if branch in clients and clients[branch] != dest:
+                raise ValueError(f"Filial {branch} ambígua na base, linha {n}.")
+            clients[branch] = dest
+            if tax_ids is not None and tax_column is not None:
+                tax = cnpj_digits(row[tax_column])
+                if tax:
+                    by_client.setdefault(dest, set()).add(tax)
+                    by_tax.setdefault(tax, set()).add(dest)
+        if tax_ids is not None:
+            for dest, taxes in by_client.items():
+                if len(taxes) == 1:
+                    tax = next(iter(taxes))
+                    if len(by_tax[tax]) == 1:
+                        tax_ids[dest] = tax
+        return clients
+    finally:
+        workbook.close()
+
+
+@dataclass
+class Item:
+    product: str
+    qty: Decimal
+    line: str
+
+
+@dataclass
+class Order:
+    source: str
+    branch: str
+    recipient: str
+    start: str
+    reference: str = ""
+    observation: str = ""
+    method: str = "planilha"
+    items: list[Item] = field(default_factory=list)
+    source_notes: dict = field(default_factory=dict)
+
+    def identity(self):
+        # Sem número comercial, pedidos de arquivos diferentes continuam independentes.
+        source = Path(self.source).resolve()
+        guest_input = os.environ.get("WINTHOR316_ENTRADA")
+        host_input = os.environ.get("WINTHOR316_ENTRADA_HOST")
+        if guest_input and host_input and source.is_relative_to(guest_input):
+            source = Path(host_input) / source.relative_to(guest_input)
+        fields = [self.branch, self.reference] if self.reference else [
+            str(source), self.branch, [(i.product, format(i.qty.normalize(), "f")) for i in self.items]
+        ]
+        return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
+
+    def preview(self):
+        return {"arquivo": self.source, "pedido_origem": self.reference, "leitura": self.method,
+                "filial_origem": self.branch, "cliente_316": self.recipient, "iniciar": self.start,
+                "obs_linha_2": self.observation, "textos_do_documento": self.source_notes,
+                "numero_de_itens": len(self.items),
+                "itens": [{"produto": i.product, "quantidade": format(i.qty, "f"), "origem": i.line}
+                          for i in self.items]}
+
+
+def recipient(branch, clients):
+    if branch not in clients:
+        raise ValueError(f"Filial {branch!r} ausente na coluna B da base de clientes.")
+    return clients[branch]
+
+
+def sheet_orders(rows, source, clients, cfg, sheet):
+    rows = iter(enumerate(rows, 1))
+    for _, values in rows:
+        if any(string(v) for v in values):
+            break
+    else:
+        return []
+    names = [plain(string(v)) for v in values]
+    aliases = {"PRODUTO": "PRODUT", "QUANTIDADE": "QTD"}
+    names = [aliases.get(n, n) for n in names]
+    used = {"FILIAL", "PRODUT", "QTD", "PEDIDO", "ATALHO"}
+    if any(names.count(n) > 1 for n in used) or not {"FILIAL", "PRODUT", "QTD"} <= set(names):
+        raise ValueError(f"{sheet}: cabeçalho esperado FILIAL;PRODUT;QTD (PEDIDO e ATALHO opcionais).")
+    orders = {}
+    for n, values in rows:
+        if not any(string(v) for v in values):
+            continue
+        try:
+            row = dict(zip(names, values))
+            branch = code(row.get("FILIAL"), True)
+            ref = string(row.get("PEDIDO"))
+            key = shortcut(row.get("ATALHO") or cfg["atalho_inicio"])
+            order_key = (branch, ref)
+            if order_key not in orders:
+                orders[order_key] = Order(str(source), branch, recipient(branch, clients), key, ref)
+            order = orders[order_key]
+            if order.start != key:
+                raise ValueError("Atalhos divergentes no mesmo pedido.")
+            order.items.append(Item(code(row.get("PRODUT")), quantity(row.get("QTD")), f"{sheet}, linha {n}"))
+        except ValueError as exc:
+            raise ValueError(f"{sheet}, linha {n}: {exc}") from exc
+    return list(orders.values())
+
+
+# A posição dos sete valores ao final da linha corresponde ao relatório real:
+# QT.(UN.), PRC.UNIT, PRC.TAB, %DESC, VL.DESC, TOT.DESC, TOTAL.
+NUM = r"(?:[0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+)(?:,[0-9]+)?"
+ITEM = re.compile(rf"^(\d+)\s+.+?\s+({NUM})\s+{NUM}\s+{NUM}\s+{NUM}\s*%\s+{NUM}\s+{NUM}\s+{NUM}$")
+
+
+def pdf_order(pages, path, clients, cfg):
+    # Uma sequência Page 1 of N ... N of N é um documento.
+    joined = "\n".join(t for _, t, _ in pages)
+    def unique(pattern, label):
+        values = set(re.findall(pattern, joined, re.M | re.I))
+        if len(values) != 1:
+            raise ValueError(f"Campo {label} ausente ou ambíguo no PDF.")
+        return values.pop()
+
+    branch = code(unique(r"^FILIAL\s*:\s*([0-9]+[A-Z]?)\b", "FILIAL"), True)
+    # O hífen gráfico sobrepõe os dígitos no PDF fornecido.
+    cust, name = unique(r"^CLIENTE\s*:\s*([0-9]+(?:-[0-9]+)?)\s*[-–]?\s*([^\W\d_]+(?:[-’'][^\W\d_]+)*)", "CLIENTE")
+    ref = unique(r"^PEDIDO\s*:\s*(\d+)\b", "PEDIDO")
+    obs = cfg["observacao_pdf"].format(cliente=code(cust.replace("-", "")), primeiro_nome=name.upper())
+    methods = sorted({m for _, _, m in pages})
+    order = Order(str(path), branch, recipient(branch, clients), shortcut(cfg["atalho_inicio"]),
+                  ref, obs, " + ".join(methods))
+    total = None
+    for p, text, _ in pages:
+        in_table = False
+        for n, raw in enumerate(text.splitlines(), 1):
+            line = raw.strip()
+            if re.match(r"^CODIGO\s+DESCRI", plain(line)) and "QT" in plain(line):
+                in_table = True
+                continue
+            if not in_table:
+                continue
+            if m := re.match(rf"^TOTAL\s*:\s*({NUM})(?:\s|$)", line, re.I):
+                if total is not None:
+                    raise ValueError("Mais de um total no mesmo pedido.")
+                total = quantity(m[1])
+                in_table = False
+                continue
+            if not line or re.match(r"^REF\.?\s*COR\s*:", line, re.I):
+                continue
+            m = ITEM.fullmatch(line)
+            if not m:
+                raise ValueError(f"Página {p}, linha {n}: não reconheci a linha de produto {line!r}.")
+            order.items.append(Item(code(m[1]), quantity(m[2]), f"página {p}, linha {n}"))
+    if not order.items or total != sum(i.qty for i in order.items):
+        raise ValueError("Itens incompletos ou soma de QT.(UN.) divergente do TOTAL do PDF.")
+    for m in re.finditer(r"^(OBS[12]?)\s*:\s*(.*?)\s*(?:VOLUME TOTAL|VL\.\s*(?:DESCONTO|OUTRAS DESP))\s*:", joined, re.M | re.I):
+        if m[2].strip():
+            order.source_notes[m[1]] = m[2].strip()
+    return order
+
+
+def read_pdf(path, clients, cfg):
+    groups, pages = [], []
+    with pdfplumber.open(path) as doc:
+        for number, page in enumerate(doc.pages, 1):
+            text = page.extract_text(x_tolerance=1) or ""
+            method = "PDF texto"
+            if not re.search(r"^CODIGO\s+DESCRI", plain(text), re.M):
+                text = recognize(page.to_image(resolution=288).original, cfg)
+                method = "PDF OCR"
+            page_index = re.search(r"\bPage\s+(\d+)\s+of\s+(\d+)\b", text, re.I)
+            if page_index:
+                index, count = map(int, page_index.groups())
+                if index != len(pages) + 1 or count < index:
+                    raise ValueError(f"Sequência de páginas inválida na página {number}.")
+            elif len(doc.pages) == 1:
+                index = count = 1
+            else:
+                raise ValueError(f"Paginação ilegível na página {number}.")
+            pages.append((number, text, method))
+            if index == count:
+                groups.append(pdf_order(pages, path, clients, cfg))
+                pages = []
+        if pages:
+            raise ValueError("Faltam páginas no final do PDF.")
+    return groups
+
+
+def read_batch(paths, cfg=None):
+    cfg = settings() if cfg is None else cfg
+    clients = load_clients(ROOT / cfg["base_clientes"])
+    orders = []
+    seen = set()
+    for path in map(Path, paths):
+        try:
+            suffix = path.suffix.lower()
+            if suffix == ".pdf":
+                batch = read_pdf(path, clients, cfg)
+            elif suffix == ".csv":
+                data = path.read_bytes()
+                try:
+                    text = data.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    text = data.decode("cp1252")
+                header = next((s for s in text.splitlines() if s.strip()), "")
+                delimiter = max((";", ",", "\t"), key=header.count)
+                batch = sheet_orders(csv.reader(io.StringIO(text), delimiter=delimiter, strict=True),
+                                     path, clients, cfg, "CSV")
+            elif suffix == ".xlsx":
+                batch = []
+                book = load_workbook(path, read_only=True, data_only=True)
+                try:
+                    for sheet in book.worksheets:
+                        if sheet.sheet_state == "visible":
+                            for order in sheet_orders(sheet.values, path, clients, cfg, sheet.title):
+                                existing = next((o for o in batch if (o.branch, o.reference) ==
+                                                 (order.branch, order.reference)), None)
+                                if existing is None:
+                                    batch.append(order)
+                                elif existing.start == order.start:
+                                    existing.items.extend(order.items)
+                                else:
+                                    raise ValueError("Atalhos divergentes entre abas do pedido.")
+                finally:
+                    book.close()
+            else:
+                raise ValueError("Extensão esperada: .csv, .xlsx ou .pdf.")
+            if not batch:
+                raise ValueError("Arquivo sem pedidos.")
+            for order in batch:
+                if order.identity() in seen:
+                    raise ValueError("Pedido repetido no lote. Para pedidos iguais distintos, use números em PEDIDO.")
+                seen.add(order.identity())
+            orders.extend(batch)
+        except Exception as exc:
+            raise ValueError(f"{path.name}: {exc}") from exc
+    if not orders:
+        raise ValueError("Selecione ao menos um arquivo.")
+    return orders
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Conferir lote sem abrir o WinThor")
+    parser.add_argument("arquivos", nargs="+")
+    print(json.dumps([o.preview() for o in read_batch(parser.parse_args().arquivos)], ensure_ascii=False, indent=2))

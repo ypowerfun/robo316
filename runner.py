@@ -1,0 +1,479 @@
+"""Execução em lote, interrupção, diário e identificação de gravações já tentadas."""
+import json
+import os
+import re
+import sqlite3
+import sys
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from threading import Event, Thread
+
+from detector import ActiveLoading, Desktop, FocusLost, Loading, ModalOpen, Stopped, loading_text, normalized
+from input_reader import ROOT, cnpj_digits, code, load_clients
+
+
+class Emergency:
+    """RegisterHotKey global com confirmação do registro antes da primeira entrada."""
+    def __init__(self, stop):
+        self.stop = stop
+        self.done, self.ready = Event(), Event()
+        self.error = ""
+
+    def listen(self):
+        import ctypes
+        from ctypes import wintypes
+        u = ctypes.windll.user32
+        registered = []
+        try:
+            for ident, mods, key in [(1, 0, 0x1B), (2, 2 | 4, ord("Q"))]:
+                if not u.RegisterHotKey(None, ident, mods | 0x4000, key):
+                    raise RuntimeError("ESC ou Ctrl+Shift+Q já utilizado por outro aplicativo.")
+                registered.append(ident)
+            for vk in (0x1B, 0x51):
+                u.GetAsyncKeyState(vk)
+            self.ready.set()
+            msg = wintypes.MSG()
+            while not self.done.wait(0.015):
+                hotkey = u.PeekMessageW(ctypes.byref(msg), None, 0x312, 0x312, 1)
+                escape = u.GetAsyncKeyState(0x1B) & 0x8001
+                chord = (u.GetAsyncKeyState(0x11) & 0x8000 and u.GetAsyncKeyState(0x10) & 0x8000
+                         and u.GetAsyncKeyState(0x51) & 0x8001)
+                if hotkey or escape or chord:
+                    self.stop.set()
+        except Exception as exc:
+            self.error = str(exc)
+            self.stop.set()
+        finally:
+            for ident in registered:
+                u.UnregisterHotKey(None, ident)
+            self.ready.set()
+
+    def __enter__(self):
+        self.thread = Thread(target=self.listen, daemon=True)
+        self.thread.start()
+        self.ready.wait()
+        if self.error:
+            raise RuntimeError(self.error)
+        return self
+
+    def __exit__(self, *args):
+        self.done.set()
+        self.thread.join()
+
+
+@contextmanager
+def exclusive(path):
+    import msvcrt
+    with path.open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise RuntimeError("Outro lote já está em execução.") from exc
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+class History:
+    def __init__(self, db):
+        self.db = db
+        db.execute("""CREATE TABLE IF NOT EXISTS pedidos
+            (chave TEXT PRIMARY KEY, estado TEXT NOT NULL, numero TEXT, origem TEXT)""")
+
+    def state(self, order):
+        return self.db.execute("SELECT estado,numero FROM pedidos WHERE chave=?", (order.identity(),)).fetchone()
+
+    def pending(self, order, expected):
+        with self.db:
+            self.db.execute("INSERT INTO pedidos VALUES (?, 'a conferir', ?, ?)",
+                            (order.identity(), expected, order.source))
+
+    def created(self, order, number):
+        with self.db:
+            self.db.execute("UPDATE pedidos SET estado='criado', numero=? WHERE chave=?",
+                            (number, order.identity()))
+
+
+def select_customer(ui, key):
+    from difflib import SequenceMatcher
+
+    old = ui.until(ui.customer_snapshot, "leitura da seleção de cliente")
+    ui.write("selecao", "cliente", key)  # write confere todos os dígitos antes do Enter.
+    expected_tax = ui.customer_tax_ids.get(key)
+    def content(text):
+        return "".join(c for c in normalized(text) if c.isalnum())
+    def populated(field, value):
+        if content(value) in {"CLIENTE", "ENDERECO", "NOME", "CODIGO"}:
+            return False
+        return sum(c.isalpha() for c in value) >= (3 if field == "nome" else 2)
+    cleared = {f for f in ("nome", "endereco") if not populated(f, old[f])}
+    reason = "aguardando a primeira leitura após Enter"
+    def loaded():
+        nonlocal reason
+        try:
+            values = ui.customer_snapshot()
+        except Loading as exc:
+            reason = str(exc)
+            raise
+        current = values["cliente"]
+        tax = cnpj_digits(values["cnpj"])
+        tax_matches = bool(expected_tax and tax == expected_tax)
+        present = []
+        fresh = []
+        for field in ("nome", "endereco"):
+            value = values[field]
+            if loading_text(value):
+                cleared.add(field)
+                reason = "WinThor informa carregamento"
+                raise ActiveLoading(reason)
+            if not populated(field, value):
+                cleared.add(field)
+                continue
+            present.append(field)
+            if (old["cliente"] == key or field in cleared or
+                    SequenceMatcher(None, content(old[field]), content(value)).ratio() < 0.90):
+                fresh.append(field)
+        reason = (f"código lido {current!r}, campos preenchidos {', '.join(present) or 'nenhum'}, "
+                  f"campos atualizados {', '.join(fresh) or 'nenhum'}")
+        if expected_tax and tax and not tax_matches:
+            reason += ", CNPJ diferente da base"
+            return False
+        if current != key and (re.fullmatch(r"[0-9]+", current) or not tax_matches):
+            return False
+        # O CNPJ exclusivo da base identifica também um cadastro já exibido antes do Enter.
+        # Estabilizar a identidade do cliente, não a transcrição inteira do endereço.
+        if present and (tax_matches or (fresh and current == key)):
+            return key
+        return False
+
+    with ui.follow_window("selecao"):
+        ui.key("selecao", "ENTER")
+        try:
+            ui.until(loaded, f"cadastro do cliente {key}", stable=True)
+        except TimeoutError as exc:
+            raise TimeoutError(f"Cliente {key} após Enter. Última leitura: {reason}.") from exc
+
+
+def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER"):
+    def fields():
+        if ui.modal():
+            raise ModalOpen("Mensagem inesperada durante o carregamento do cadastro.")
+        return ui.read(screen, key_field), ui.read(screen, detail_field).strip()
+    old_key, old_detail = ui.until(fields, f"campos de {key_field} disponíveis")
+    ui.write(screen, key_field, key)
+    cleared = not old_detail
+    def loaded():
+        nonlocal cleared
+        current_key, detail = fields()
+        if loading_text(detail):
+            cleared = True
+            raise ActiveLoading("Cadastro em carregamento.")
+        if sum(c.isalnum() for c in detail) < 2:
+            cleared = True
+            return False
+        if current_key != key:
+            return False
+        if old_key != key and not cleared and normalized(detail) == normalized(old_detail):
+            return False
+        return detail
+    ui.key(screen, commit)
+    ui.until(loaded, f"{key_field} {key} com {detail_field} carregado", stable=True)
+
+
+def await_inclusion(ui, index, on_shortage, *, item=None, order_number=None, log=None):
+    # Depois da seta verde, toda repetição é apenas de leitura.
+    order_window = ui.hwnd
+    last_count = None
+
+    def outcome():
+        nonlocal last_count
+        h = ui.modal()
+        if h:
+            return ("mensagem", h)
+        try:
+            count = ui.read("itens", "contador")
+            if count == str(index):
+                return ("contador", index)
+            if count != last_count and log:
+                log("conferindo a linha na grade", indice=index, contador_lido=count)
+            last_count = count
+            if item and (not count.isdecimal() or int(count) < index) and ui.grid_has_item(index, item):
+                return ("grade", index)
+        except ModalOpen:
+            return False
+        return False
+
+    def same_order():
+        try:
+            return (ui.foreground() == order_window and not ui.modal()
+                    and ui.read("cabecalho", "pedido") == order_number and ui.tab_ready("itens"))
+        except (FocusLost, ModalOpen):
+            return False
+
+    def observe(probe, label):
+        while True:
+            try:
+                return ui.until(probe, label, stable=True)
+            except FocusLost:
+                if not order_number:
+                    raise
+                if log:
+                    log("aguardando retorno à aba Itens do mesmo pedido", numero=order_number, indice=index)
+                ui.until(same_order, f"retorno à aba Itens do pedido {order_number}", stable=True)
+
+    result, h = observe(outcome, f"resposta à inclusão do item {index}")
+    if result == "mensagem":
+        current = ui.match_modal(h, *ui.flow["dialogos"]["estoque"])
+        ui.button(current, ["Sim"])
+        on_shortage()
+        def committed():
+            state = outcome()
+            return state and state[0] != "mensagem" and state
+        result, _ = observe(committed, f"{index} itens confirmados na grade")
+    return result
+
+
+def select_freight(ui, phrase, log):
+    def activate_carrier():
+        if not ui.sample(ui.modal, "janela do frete"):
+            ui.click_field("cabecalho", "transportadora")
+            log("clique enviado ao campo de código da Transportadora")
+
+    def state():
+        if ui.modal():
+            return "mensagem"
+        try:
+            return "marcado" if ui.third_selected() else "desmarcado"
+        except ModalOpen:
+            return False  # Uma caixa entrou durante a leitura; identificá-la na próxima sondagem.
+
+    changed = False
+    for attempt in (1, 2):
+        try:
+            sent = ui.click_third(by_label=attempt == 2)
+            changed |= sent
+            log("opção Terceiro localizada", tentativa=attempt,
+                alvo="círculo" if attempt == 1 else "rótulo", clique_enviado=sent)
+            activate_carrier()
+        except ModalOpen:
+            break
+
+        # Primeiro dar à saída do campo a oportunidade de abrir o diálogo.
+        # Uma leitura atrasada da marca não pode impedir o clique em Transportadora.
+        try:
+            ui.until(ui.modal, "aviso de alteração do frete", timeout=4)
+            break
+        except TimeoutError:
+            pass
+        observed = ui.until(state, "estado do frete após acionar Transportadora", stable=True)
+        log("resposta do frete", tentativa=attempt, estado=observed)
+        if observed == "mensagem":
+            break
+        if observed == "marcado":
+            if not changed:
+                return  # Frete anteriormente selecionado, sem alteração pendente.
+            if attempt == 1:
+                # O rádio já está marcado; só reativar o campo da transportadora.
+                try:
+                    activate_carrier()
+                except ModalOpen:
+                    pass
+            break
+        if attempt == 2:
+            raise RuntimeError("Terceiro permaneceu desmarcado após clicar no círculo e no rótulo "
+                               "e acionar Transportadora. Confira o frete na 316.")
+
+    log("aguardando confirmação de alteração do tipo de entrega")
+    ui.confirm(phrase, "Sim")
+    log("alteração do tipo de entrega confirmada")
+    ui.until(ui.third_selected, "frete Terceiro após a confirmação", stable=True)
+
+
+def header_order_number(ui, log):
+    last = None
+    def probe():
+        nonlocal last
+        value = ui.read("cabecalho", "pedido")
+        if value != last:
+            log("leitura do número no cabeçalho", lido=value)
+            last = value
+        return value if re.fullmatch(r"[0-9]{3,}", value) else False
+    try:
+        return ui.until(probe, "número no cabeçalho", stable=True)
+    except (TimeoutError, FocusLost) as exc:
+        raise type(exc)(f"{exc} Última leitura do Nº Pedido: {last!r}.") from exc
+
+
+def process_order(ui, order, branch, nf, cfg, history, report, log):
+    flow = ui.flow
+    tabs, dialogs = flow["abas"], flow["dialogos"]
+    header = "cabecalho"
+    log("selecionando cliente")
+    ui.wait_main("selecao")
+    select_customer(ui, order.recipient)
+    log("cliente carregado", cliente=order.recipient)
+    with ui.follow_window("pedido"):
+        ui.key("selecao", order.start)
+        log(f"{order.start} enviado. Aguardando a janela do pedido")
+        ui.wait_main(header)
+        ui.until(lambda: ui.header_recipient(order.recipient), "destinatário no cabeçalho", stable=True)
+    log("janela do pedido confirmada", janela=ui.hwnd)
+    log("preenchendo cabeçalho")
+    for field, value in [("filial", branch), ("filial_nf", nf), ("tipo_venda", cfg["tipo_venda"])]:
+        log(f"conferindo {field}", solicitado=value)
+        ui.wait_input(header, field)
+        if ui.sample(lambda: ui.read(header, field), f"leitura de {field}") != value:
+            ui.write(header, field, value, combo=field == "tipo_venda")
+            ui.key(header, "TAB")
+            ui.until(lambda: ui.read(header, field) == value, f"{field} atualizado", stable=True)
+    ui.freight_anchor = None
+    with ui.follow_window("pedido"):
+        select_freight(ui, dialogs["frete"], log)
+    log("preenchendo transportadora", solicitado=cfg["transportadora"])
+    lookup(ui, header, "transportadora", cfg["transportadora"], "nome_transportadora", commit="TAB")
+    log("nome da transportadora carregado", codigo=cfg["transportadora"])
+    ui.until(lambda: ui.header_recipient(order.recipient), "destinatário antes de abrir Itens")
+    for field, expected in [("filial", branch), ("filial_nf", nf),
+                            ("tipo_venda", cfg["tipo_venda"]), ("transportadora", cfg["transportadora"])]:
+        ui.until(lambda: ui.read(header, field) == expected, f"{field} = {expected}")
+    expected = header_order_number(ui, log)
+    log("abrindo Itens", atalho=tabs["itens"])
+    ui.key(header, tabs["itens"])
+    ui.until(lambda: ui.tab_ready("itens") and ui.read("itens", "contador") == "0",
+             "aba Itens aberta com grade vazia", stable=True)
+    for index, item in enumerate(order.items, 1):
+        detail = {"indice": index, "produto": item.product, "quantidade": str(item.qty), "linha": item.line}
+        try:
+            log("incluindo item", **detail)
+            lookup(ui, "itens", "produto", item.product, "descricao")
+            ui.write("itens", "quantidade", format(item.qty, "f").replace(".", ","), numeric=True)
+            ui.click_field("itens", "incluir")
+            source = await_inclusion(ui, index, lambda: log("estoque insuficiente aceito", **detail),
+                                     item=item, order_number=expected, log=log)
+            log("item incluído", confirmado_por=source, **detail)
+        except Exception as exc:
+            log("item interrompido", **detail, erro=str(exc))
+            raise
+    if order.observation:
+        log("abrindo Total", atalho=tabs["total"])
+        ui.key("itens", tabs["total"])
+        ui.until(lambda: ui.tab_ready("total"), "aba Total aberta", stable=True)
+        ui.write("total", "obs2", order.observation)
+        screen = "total"
+    else:
+        screen = "itens"
+    # Gravar a intenção em disco ANTES de qualquer comando que possa efetivar o pedido.
+    ui.wait_input(screen)
+    ui.check()
+    history.pending(order, expected)
+    log("iniciando gravação", numero_em_tela=expected)
+    ui.key(screen, tabs["gravar"])
+    ui.confirm(dialogs["gravar"], "Sim")
+    receipt, number = ui.receipt(expected, allow_blocks=True)
+    if number is None:
+        log("janela de bloqueios apresentada", numero_em_tela=expected)
+        ui.button(receipt, ["Continuar"])
+        receipt, number = ui.receipt(expected)
+    history.created(order, number)
+    report["criados"].append(number)
+    log("pedido criado", numero=number)
+    with ui.follow_window("selecao"):
+        return_to_selection(ui, receipt, number, log)
+
+
+def return_to_selection(ui, receipt, number, log):
+    header = "cabecalho"
+    ui.button(receipt, ui.flow["dialogos"]["fechar_recibo"])
+    # Na tela inicial F9 localiza cliente. Só usar F9 se o pedido confirmado continuar aberto.
+    def after_receipt():
+        if ui.modal():
+            return False
+        h = ui.foreground()
+        if ui.title_is(h, "selecao"):
+            return "selecao"
+        if ui.title_is(h, header) and ui.read(header, "pedido") == number:
+            return header
+        return False
+    if ui.until(after_receipt, "retorno após o recibo", stable=True) == header:
+        key = ui.flow["abas"]["fechar"]
+        ui.key(header, key)
+        log(f"{key} enviado. Aguardando a seleção de cliente")
+    ui.wait_main("selecao")
+    log("seleção de cliente disponível", janela=ui.hwnd)
+
+
+def execution_folder():
+    return Path(os.environ.get("WINTHOR316_EXECUCOES") or ROOT / "execucoes")
+
+
+def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
+    if sys.platform != "win32":
+        raise RuntimeError("Execute o robô no Windows com o WinThor aberto.")
+    code(branch, True)
+    code(nf, True)
+    folder = execution_folder()
+    folder.mkdir(exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    report = {"criados": [], "ja_criados": [], "a_conferir": [], "erro": "", "log": str(folder / f"{stamp}.jsonl")}
+    current = None
+    ui = Desktop(cfg, stop)
+    def log(event, **data):
+        row = {"hora": datetime.now().astimezone().isoformat(), "evento": event,
+               "arquivo": current.source if current else "", "filial_origem": current.branch if current else "",
+               "cliente_316": current.recipient if current else "", "filial_saida": branch,
+               "filial_nf": nf, "pedido_origem": current.reference if current else "", **data}
+        with Path(report["log"]).open("a", encoding="utf-8") as out:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+        notify(row)
+
+    with exclusive(folder / "lote.lock"):
+        db = sqlite3.connect(folder / "historico.sqlite")
+        try:
+            history = History(db)
+            with Emergency(stop):
+                from dock import batch_form, survey
+                from cloud_desktop316 import CloudDesktop
+                _, _, forms, _ = survey(ui.flow, cfg)
+                selected = batch_form(forms, bound)
+                if selected.cloud:
+                    ui = CloudDesktop(cfg, stop, selected)
+                load_clients(ROOT / cfg["base_clientes"], tax_ids=ui.customer_tax_ids)
+                ui.waiting = lambda label: log("aguardando", etapa=label)
+                ui.other_selections = {f.hwnd for f in forms if f.screen == "selecao" and f.pid == selected.pid
+                                       and f.hwnd != selected.hwnd and not ui.gui.IsChild(f.hwnd, selected.hwnd)
+                                       and not ui.gui.IsChild(selected.hwnd, f.hwnd)}
+                log("janela vinculada ao lote", processo_id=selected.pid, janela=selected.hwnd,
+                    selecoes_detectadas=sum(f.screen == "selecao" for f in forms))
+                if selected.cloud:
+                    ui.attach()
+                else:
+                    ui.attach(selected)
+                for current in orders:
+                    ui.check()
+                    previous = history.state(current)
+                    if previous:
+                        status, number = previous
+                        if status == "criado":
+                            report["ja_criados"].append(number)
+                            log("pedido já criado", numero=number)
+                            continue
+                        raise RuntimeError(f"Gravação anterior a conferir no WinThor: {number}.")
+                    process_order(ui, current, branch, nf, cfg, history, report, log)
+        except Exception as exc:
+            report["erro"] = str(exc)
+            state = history.state(current) if current else None
+            if state and state[0] == "a conferir":
+                report["a_conferir"].append(state[1])
+            try:
+                shot = ui.screenshot(folder / f"{stamp}-tela.png") if ui.hwnd else None
+            except Exception as screenshot_error:
+                shot = f"Falha de captura: {screenshot_error}"
+            log("parado" if isinstance(exc, Stopped) else "erro", erro=str(exc), captura=shot)
+        finally:
+            db.close()
+        log("resumo", **report)
+    return report

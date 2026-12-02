@@ -1,0 +1,111 @@
+# Pedido Automático 316
+
+Aplicativo Python para Windows 10 e 11 x64. O painel acompanha a rotina **316 – Digitar Pedido de Venda** na mesma sessão de trabalho.
+
+## Executar a partir do GitHub
+
+Com Python 3.12 x64, crie o ambiente e instale as dependências na pasta do projeto.
+
+```bat
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Instale o Tesseract OCR para Windows com o idioma `eng`. Crie a pasta `dados` e copie sua base de filiais para o caminho definido em `base_clientes` no `config.json`. Abra `Iniciar.cmd`. O acesso ao WinThor continua pelo atalho habitual. Quem usa o atalho opcional da VM pode definir `servidor_graphon` no mesmo arquivo com o hostname da sua instalação.
+
+Os testes usam a base e os pedidos fictícios em `tests/fixtures` e podem ser executados com `.venv\Scripts\python.exe -m unittest discover -s tests -v`.
+
+## Abrir e fazer um pedido
+
+1. Para a distribuição portátil, extraia **todo** o ZIP em uma pasta onde seu usuário possa gravar arquivos. Abra **Pedido Automatico 316.exe**. Para ter um ícone na área de trabalho, crie um atalho para esse executável.
+2. A tela inicial procura o WinThor e lista as rotinas com janela aberta. Com o WinThor aberto em outra rotina, ela solicita a abertura da 316. Quando a 316 aparece, o aplicativo fixa o painel a seu lado. Para iniciar o lote, deixe a 316 na tela **Selecionar Cliente**.
+3. Clique em **Adicionar arquivos…**. Escolha um ou mais PDFs, CSVs ou XLSXs. Confira a prévia de cada pedido, principalmente os itens lidos por OCR.
+4. Em **Filial que recebe**, confira ou informe o código da filial. Por exemplo, **58** busca a coluna B da base e retorna o cliente **90001** da coluna A. Quando o lote contém várias filiais, deixar esse campo vazio preserva o destino de cada pedido. Um valor informado nesse campo define o destinatário de todo o lote, visível na prévia.
+5. Informe a **Filial de saída (Filial e Filial NF)**. Por exemplo, **36** preenche ambos os campos do cabeçalho com **36**.
+6. Clique em **Iniciar pedido (usa mouse e teclado)**. O resultado mostra os números confirmados durante o lote, os já criados e eventuais gravações a conferir. Para interromper, use **Parar**, **Esc** ou **Ctrl+Shift+Q**. A parada encerra o envio de novos comandos e preserva o estado em que o WinThor ficou.
+
+## Acesso pela TOTVS Cloud (GraphOn)
+
+Abra o **AppController** pelo atalho habitual e faça o login normalmente. Após abrir WinThor no catálogo, abra **316 – Digitar Pedido de Venda** e deixe a tela **Selecionar Cliente** visível. O painel mostra **AppController detectado** enquanto espera e **GraphOn · Rotinas: 316** quando identifica o formulário. O robô usa a sessão Windows em que foi aberto.
+
+Ao iniciar o lote, o executor confere o processo e a janela de seleção que o painel acompanhava no momento do clique. Janelas da 316 abertas em paralelo podem permanecer abertas.
+
+A detecção consulta o processo AppController e seus auxiliares, os títulos das janelas publicadas e, quando o formulário vem desenhado dentro da sessão, a barra de título e a identificação do WinThor por OCR. O perfil visual usa a escala e os tamanhos configurados para a 316. Mantenha o cabeçalho e as caixas de confirmação visíveis durante o lote. **Detalhes da conexão** na tela de espera mostra os processos e títulos de janelas do GraphOn encontrados nesta estação.
+
+A conexão, o título publicado e o reconhecimento de um formulário dentro do menu foram exercitados com simulações locais. Confira o primeiro pedido na sessão real da sua empresa.
+
+## Como o robô interpreta seus arquivos
+
+| Entrada fornecida | Cliente da 316 | Produtos e quantidades | Segunda linha de Obs. |
+| --- | --- | --- | --- |
+| pedido.pdf | Filial 58 → 90001 | 100101 × 1, 100102 × 1, 100103 × 1 | PEDIDO PARA ATENDER CLIENTE: 600001 ALFA |
+| itens.csv | Filial 58 → 90001 | 200101 × 1, 200102 × 1, 200103 × 1, 200104 × 1 | Fica sem preenchimento |
+
+**Base de clientes.** Coloque sua base local em `dados/CNPJ FILIAIS RC.xlsx`. A aba ativa contém **Cliente** na coluna A e **Código** da filial na coluna B, incluindo códigos alfanuméricos como **1A**. Para atualizar o cadastro, substitua a base mantendo esse formato e reabra o aplicativo.
+
+**Planilhas.** Os cabeçalhos são `FILIAL;PRODUT;QTD`. O leitor também aceita `PRODUTO` e `QUANTIDADE`. Um mesmo arquivo pode conter várias filiais. As linhas da mesma filial formam um pedido e mantêm a ordem de origem, inclusive quando intercaladas. Use a coluna opcional `PEDIDO` para distinguir dois pedidos da mesma filial no mesmo arquivo. `ATALHO` pode conter F1 a F12 ou Enter. O padrão é F10. No XLSX, o leitor percorre as abas visíveis no mesmo formato. O fluxo das planilhas pula a aba Total.
+
+**PDF.** O perfil lê o relatório **PEDIDO DE VENDA** fornecido, identifica FILIAL, CLIENTE, PEDIDO e a coluna QT.(UN.), e confere a soma das quantidades com o TOTAL do relatório. Cada sequência completa de páginas corresponde a um pedido. O OCR entra automaticamente nas páginas em imagem. A prévia indica o método usado. Os textos do rodapé aparecem para consulta. A segunda linha de Obs. recebe o código e o primeiro nome após o prefixo configurado.
+
+## O que acontece na rotina
+
+O robô preenche o cliente, pressiona Enter, confere o cadastro carregado e inicia o pedido com F10 ou o atalho informado. Confere o destinatário no cabeçalho e preenche a filial de saída, a filial NF e o tipo de venda **10**. Seleciona o círculo **Terceiro** e aciona em seguida o campo de código da **Transportadora**. Se o aviso demorar, o robô relê o frete. Com Terceiro ainda desmarcado, tenta uma vez pelo rótulo e volta ao campo de código. Quando a 316 pergunta se deseja alterar o tipo de entrega, confirma **Sim**, informa **5576** e aguarda o código e o nome da transportadora carregarem antes de abrir Itens. Na janela publicada pelo GraphOn, o leitor também confere a pergunta do frete e lê o rótulo Sim dentro da moldura do botão.
+
+Na aba Itens, informa o código e a quantidade de cada linha e clica na seta verde uma vez. Se aparecer **“Estoque Insuficiente! … Deseja Incluí-lo assim mesmo?”**, clica em **Sim**, registra o aviso e aguarda o aumento do contador da grade. Se o contador atrasar ou ficar ilegível, o robô procura a sequência, o código e a quantidade na mesma linha visível da grade, inclusive quando a grade está ordenada por produto. O log registra a leitura do contador e como a inclusão foi confirmada. Se outra janela ganhar foco durante essa espera, o robô aguarda o retorno à aba Itens do mesmo número de pedido antes de retomar a conferência.
+
+Para PDF, preenche a segunda linha de Obs. em Total. Grava com F2, confirma **Sim** e clica em **Continuar** quando aparece a janela de bloqueios do pedido. O número do recibo final deve coincidir com o número do cabeçalho. Depois da confirmação, usa F9 se a aba do pedido ainda estiver aberta e aguarda a tela de seleção do próximo cliente.
+
+Antes do F5, o robô aguarda duas leituras estáveis do número do pedido e registra cada mudança de leitura no log. No cabeçalho, o robô compara o código com o destinatário do lote. Se o código estiver encoberto ou ilegível, a leitura do CNPJ exclusivo da base pode confirmar a filial. Um código numérico divergente bloqueia o avanço. As abas Itens e Total só recebem entradas depois da confirmação dos dados do cabeçalho. O log indica cada campo de filial, o frete, a transportadora e os atalhos enviados.
+
+No GraphOn, o log registra o cliente carregado, o envio do F10 e a janela de venda confirmada. O robô acompanha a nova janela mesmo quando um auxiliar da mesma conexão a publica. Se o painel receber o foco nessa transição, o robô procura a janela vinculada. Se você mudar para outro aplicativo, volte à 316 para a espera prosseguir. Ao final, o log registra o F9 quando usado e a volta à seleção de cliente.
+
+Durante uma consulta, o painel mostra a etapa que está aguardando. Na seleção, depois de Enter, o robô lê código, nome, endereço e CNPJ. Duas leituras confirmam o destinatário quando o código confere e o nome ou o endereço foi carregado. Um CNPJ exclusivo da base também permite reconhecer a filial quando o cadastro já estava na tela ou o código ficou ilegível. Código numérico divergente ou CNPJ legível diferente do esperado bloqueia o F10. Se a espera terminar, o resultado indica o código lido e quais campos apareceram. Para cada produto, a descrição ainda precisa estabilizar. Depois da seta verde, espera o contador da grade confirmar a inclusão. Durante a gravação, aguarda os botões e o número do recibo. A espera repete apenas as leituras da tela. Esc, Ctrl+Shift+Q e o botão Parar continuam disponíveis.
+
+Enquanto o WinThor exibir um aviso reconhecido de carregamento, como “Aguarde” ou “Processando”, a espera continua. Se a tela permanecer inconclusiva por 120 segundos sem esse aviso, o robô registra a etapa e interrompe o lote. O limite pode ser ajustado pela chave opcional `tempo_carregamento` em `config.json`, em segundos. O valor 0 permite esperar até a confirmação ou a parada manual. O OCR aceita uma vírgula de leitura após códigos inteiros, como `90001,`, e confere todos os dígitos.
+
+## Ajustar à instalação do WinThor
+
+O perfil inicial foi montado pelos prints da rotina PCSIS316 versão 38.0.09.150. **A primeira execução precisa ser conferida na sua estação.** Os exemplos de entrada foram testados. O executável abriu no Wine com as bibliotecas Windows incluídas. A listagem e a fixação do painel foram exercitadas com janelas Win32 de teste das rotinas 238 e 316. Os passos da venda foram testados em simulação. O texto exato do último recibo e a posição dos campos da sua instalação ainda precisam de validação no WinThor.
+
+O painel ocupa 320 pixels ao lado da 316 quando há espaço. Durante o lote a rotina pode ficar à frente do painel, deixando os campos visíveis para leitura. O painel acompanha a movimentação da janela, pode restaurá-la se estiver maximizada e reposicioná-la horizontalmente. A leitura e os cliques usam regiões relativas à janela. A escala do Windows, o tema ou uma versão diferente do WinThor podem exigir calibração.
+
+Para calibrar, feche o painel, mantenha a aba correspondente aberta na rotina e execute no terminal, a partir da pasta extraída.
+
+```bat
+runtime\python.exe calibrar.py selecao
+runtime\python.exe calibrar.py cabecalho
+runtime\python.exe calibrar.py itens
+runtime\python.exe calibrar.py total
+```
+
+Faça uma tela por vez. O terminal informa o campo a ser apontado. Use F8 para capturar cada um dos dois cantos internos do campo. Para **terceiro**, enquadre apenas o círculo do botão de opção. Para **obs2**, enquadre a segunda caixa de observação. Esc descarta a calibração em andamento. Para corrigir um único campo no mesmo tamanho de janela, use, por exemplo, `runtime\python.exe calibrar.py total obs2`. O perfil fica em `workflow_316.json`, junto com os títulos, atalhos, mensagens esperadas e regras de reconhecimento do recibo. Os tempos, a base e o modelo de observação ficam em `config.json`.
+
+## Interrupções e histórico
+
+A pasta `execucoes` contém um log JSONL por lote, a imagem da janela em caso de erro após a conexão e o histórico local em SQLite. O log registra o arquivo, o cliente, a filial de saída, o produto, a quantidade e a linha de origem. Um aviso inesperado ou uma perda de foco interrompe o lote. Antes de reiniciar, confira o pedido que ficou aberto e retorne à tela de seleção de cliente.
+
+A tentativa de gravação é registrada antes de F2. Se o recibo não puder ser confirmado, o número do cabeçalho aparece como **a conferir**. Consulte esse número no WinThor. Depois de conferir, execute **apenas o comando correspondente ao resultado**.
+
+```bat
+runtime\python.exe conferir.py NUMERO criado
+runtime\python.exe conferir.py NUMERO nao-gravado
+```
+
+O primeiro registra a confirmação no histórico. O segundo libera aquela origem para uma nova tentativa. Esses comandos atuam no histórico local. Pedidos de origem numerados são reconhecidos por filial e número. Em planilhas sem número, o histórico considera também o caminho do arquivo e a lista de itens. Mover ou renomear essas planilhas muda sua identificação.
+
+## Código e teste sem lançar vendas
+
+`app.py` contém o painel, `dock.py` identifica as rotinas e posiciona o painel, `input_reader.py` normaliza os pedidos, `detector.py` acessa as janelas da 316 e `runner.py` executa o lote. Para exibir a prévia em JSON ou rodar os testes com o Python incluído, use os comandos abaixo.
+
+```bat
+runtime\python.exe input_reader.py "C:\Pedidos\pedido.pdf"
+runtime\python.exe -m unittest discover -s tests -v
+```
+
+Para executar o código-fonte com um Python 3.12 próprio, crie um ambiente virtual com `py -3.12 -m venv .venv`, instale `.venv\Scripts\python.exe -m pip install -r requirements.txt` e abra `Iniciar.cmd`. Na distribuição de código sem a pasta runtime, o OCR usa o Tesseract instalado no Windows com o idioma definido em `config.json`. O pacote portátil já contém o modelo de inglês usado na verificação do pedido de exemplo.
+
+### Verificação de controles em segundo plano
+
+Com o cabeçalho do pedido aberto, use **Verificar controles em segundo plano**. O painel consulta os controles que o GraphOn expõe ao Windows e salva o relatório em `execucoes/Controles-316-*.json`. Esse botão executa somente a leitura.
+
+O botão **Iniciar pedido (usa mouse e teclado)** executa o fluxo visual na sessão atual e precisa do foco da 316 durante o lote.
