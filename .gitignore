@@ -28,3 +28,5 @@ instalador-graphon/
 !tests/fixtures/base.xlsx
 !tests/fixtures/itens.csv
 !tests/fixtures/pedido.pdf
+!tests/fixtures/estoque_foco.png
+!tests/fixtures/estoque_cursor.png

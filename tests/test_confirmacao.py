@@ -71,17 +71,45 @@ class BotaoNoFluxo(unittest.TestCase):
 @unittest.skipUnless(OCR, "OCR indisponível")
 class EstoqueCompacto(unittest.TestCase):
     def test_popup_compacto_e_caixa_desenhada_na_venda(self):
-        from cloud_desktop316 import painted_confirmation, stock_confirmation
+        from cloud_desktop316 import painted_stock, stock_confirmation
         from detector import workflow
         rules = workflow()["dialogos"]["estoque"]
         with Image.open(FIXTURES/"estoque_compacto.png") as box:
             self.assertTrue(stock_confirmation(box, rules, settings()))
             screen = Image.new("RGB", (600, 400), "white")
             screen.paste(box, (219, 101))
-            found = painted_confirmation(screen, (10, 20), 99, {}, settings(), stock=rules)
+            found = painted_stock(screen, (10, 20), 99, rules, settings())
             self.assertEqual(found.kind, "estoque")
             self.assertTrue(272 < found.yes_point[0] < 347 and 256 < found.yes_point[1] < 281)
             for area in ((57, 37, 242, 58), (57, 98, 243, 120), (61, 137, 100, 156)):
                 altered = box.copy()
                 altered.paste("white", area)
                 self.assertFalse(stock_confirmation(altered, rules, settings()))
+
+    def test_sim_do_video_da_316_antes_e_depois_de_mover_o_mouse(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from cloud_desktop316 import CloudDesktop, painted_stock, stock_confirmation
+        from detector import workflow
+        rules = workflow()["dialogos"]["estoque"]
+        frames = []
+        for filename in ("estoque_foco.png", "estoque_cursor.png"):
+            with Image.open(FIXTURES/filename) as popup:
+                self.assertTrue(stock_confirmation(popup, rules, settings()), filename)
+                screen = Image.new("RGB", (510, 290), "white")
+                screen.paste(popup, (164, 43))
+                frames.append(painted_stock(screen, (0, 0), 316, rules, settings()))
+        for frame in frames:
+            self.assertIsNotNone(frame)
+            x, y = frame.yes_point
+            self.assertTrue(208 < x < 283 and 178 < y < 204)
+        ui = object.__new__(CloudDesktop)
+        ui.hwnd = 316
+        ui.modal = Mock(side_effect=[frames[0], frames[0], frames[1]])
+        ui.check, ui.control_at, ui.waiting = Mock(), Mock(), Mock()
+        ui.until = lambda action, label: self.assertTrue(action(), label)
+        click = Mock(side_effect=lambda point, verify, pause: verify())
+        ui.native = SimpleNamespace(click_settled=click)
+        ui.button(frames[0], ["Sim"])
+        self.assertEqual(click.call_count, 1)
+        self.assertEqual(click.call_args.args[0], frames[0].yes_point)

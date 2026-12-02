@@ -39,7 +39,7 @@ def dialog_kind(message, rules):
     return "carregando" if loading_text(message) else ""
 
 
-def painted_confirmation(image, origin, hwnd, phrases, cfg, *, stock=()):
+def painted_confirmation(image, origin, hwnd, phrases, cfg):
     """Confere a pergunta e o rótulo dentro dos botões desenhados pelo WinThor."""
     from PIL import Image
     gray = image.convert("L")
@@ -62,17 +62,6 @@ def painted_confirmation(image, origin, hwnd, phrases, cfg, *, stock=()):
             mid = (left + end) // 2
             if line((mid-18, y-18, mid+18, y-4)) != "SIM":
                 continue
-            if stock:
-                # O aviso de estoque é mais alto que as perguntas de frete e gravação.
-                # Reconstituir seu retângulo a partir do par de botões identificado.
-                scale = (end-left)/75
-                x0, y0 = round(mid-81*scale), round(y-160*scale)
-                box = (x0, y0, x0+round(245*scale), y0+round(187*scale))
-                if stock_confirmation(gray.crop(box), stock, cfg):
-                    return Dialog(hwnd, tuple(v+origin[i%2] for i,v in enumerate(box)),
-                                  "estoque", " ".join(stock), (origin[0]+mid, origin[1]+y-12))
-                if not expected:
-                    continue
             prompt = line((left+3, y-79, right+39, y-52))
             prompt = prompt.replace(" ", "").rstrip("?").replace("ALTERAR0TIPO", "ALTERAROTIPO")
             prompt = prompt.replace("GRAVAR0PEDIDO", "GRAVAROPEDIDO")
@@ -84,17 +73,55 @@ def painted_confirmation(image, origin, hwnd, phrases, cfg, *, stock=()):
     return None
 
 
+def painted_stock(image, origin, hwnd, phrases, cfg):
+    """Localiza o par Sim/Não mesmo com o ponteiro sobre a borda do Sim."""
+    gray = image.convert("L")
+    edges = gray.point(lambda v: int(v <= 145)).tobytes()
+    width, height = gray.size
+    edge = re.compile(rb"(?<!\x01)\x01{50,151}(?!\x01)")
+    for y in range(90, height):
+        row = edges[y*width:(y+1)*width]
+        for match in edge.finditer(row):
+            start, end = match.span()
+            scale = (end-start)/75
+            # O botão Não conserva a borda inteira quando o mouse entra no Sim.
+            x0, y0 = end-round(200*scale), y-round(160*scale)
+            if x0 < -2 or y0 < -2:
+                continue
+            left = x0+round(44*scale)
+            if sum(row[left:left+round(75*scale)]) < 52*scale:
+                continue
+            side = round(15*scale)
+            if sum(edges[(y-i)*width+end-1] for i in range(side)) < side-2:
+                continue
+            box = (x0, y0, x0+round(245*scale), y0+round(187*scale))
+            if stock_confirmation(gray.crop(box), phrases, cfg):
+                rect = tuple(v+origin[i%2] for i,v in enumerate(box))
+                return Dialog(hwnd, rect, "estoque", " ".join(phrases),
+                              (rect[0]+round(81*scale), rect[1]+round(148*scale)))
+    return None
+
+
 def stock_confirmation(image, phrases, cfg):
-    from PIL import Image
+    from PIL import Image, ImageOps
     gray = image.convert("L").resize((245, 187), Image.Resampling.BILINEAR)
-    def read(box):
+    def read(box, *, button=False, layout=7):
         crop = gray.crop(box)
-        text = recognize(crop.resize((crop.width*4, crop.height*4), Image.Resampling.LANCZOS), cfg, layout=7)
+        if button:
+            # A margem uniforme conserva o sublinhado de atalho sem levar o
+            # pontilhado de foco ao OCR como se fosse parte da palavra.
+            crop = ImageOps.expand(crop, border=6, fill=crop.getpixel((0, 0)))
+        text = recognize(crop.resize((crop.width*4, crop.height*4), Image.Resampling.LANCZOS), cfg, layout=layout)
         return re.sub(r"[^A-Z0-9]", "", normalized(text))
     for box, phrase in zip(((57, 37, 242, 58), (57, 98, 243, 120)), phrases):
         if read(box) != re.sub(r"[^A-Z0-9]", "", normalized(phrase)):
             return False
-    return read((61, 137, 100, 156)) == "SIM" and read((141, 137, 181, 156)) in {"NAO", "NEO"}
+    yes = read((63, 140, 98, 153), button=True)
+    if yes != "SIM" and read((61, 137, 100, 156)) != "SIM":
+        return False
+    negative = (141, 137, 181, 156)
+    return (read(negative) in {"NAO", "NEO"} or
+            read(negative, button=True, layout=8) in {"NAO", "NEO"})
 
 
 def painted_receipt(image, origin, hwnd, cfg):
@@ -551,7 +578,7 @@ class CloudDesktop(Desktop):
             # omitir o Sim dentro do retângulo pontilhado de foco do GraphOn.
             hint = normalized(text)
             if awaiting_stock and any(token in hint for token in ("ESTOQUE", "INSUFICIENT", "ASSIM MESMO", "QTDE PEDIDA")):
-                located = painted_confirmation(image, bounds[:2], h, {}, self.cfg, stock=rules["estoque"])
+                located = painted_stock(image, bounds[:2], h, rules["estoque"], self.cfg)
                 if located:
                     self.dialog_cache = (stamp, located)
                     return located
@@ -899,6 +926,7 @@ class CloudDesktop(Desktop):
                         raise Loading("Aguardando o mesmo aviso de estoque e o botão Sim.")
                     self.control_at(point, current.hwnd)
                 verify()
+                self.waiting(f"acionamento do Sim de estoque em {point}")
                 self.native.click_settled(point, verify, self.pause)
                 return True
             self.until(confirm_stock, label)
