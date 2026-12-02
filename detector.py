@@ -739,6 +739,10 @@ class Desktop:
         self.button(dialog, ["Continuar"])
         return True
 
+    def receipt_messages(self, dialog):
+        yield self.modal_text(dialog)
+        yield self.modal_text(dialog, use_ocr=True)
+
     def receipt(self, expected, *, allow_blocks=False):
         def confirmed():
             try:
@@ -751,8 +755,7 @@ class Desktop:
                 return False
             if self.is_blocks(h):
                 return (h, None) if allow_blocks else False
-            for ocr in (False, True):
-                message = self.modal_text(h, ocr)
+            for message in self.receipt_messages(h):
                 numbers = receipt_numbers(message, self.flow["dialogos"])
                 text = normalized(message)
                 if normalized(self.flow["dialogos"]["gravar"]) in text:

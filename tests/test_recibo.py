@@ -13,6 +13,7 @@ class Recibo(unittest.TestCase):
     def test_confirmacao_bloqueada_confere_numero_inteiro(self):
         ui = Mock(flow=workflow())
         ui.is_blocks.return_value = False
+        ui.receipt_messages = lambda h: Desktop.receipt_messages(ui, h)
         ui.until.side_effect = lambda probe, label: probe()
         receipt = "Informação\nPedido gravado com o número: 81000239\nPosição: B - Bloqueado\nOK"
         ui.modal_text.return_value = receipt
@@ -23,6 +24,21 @@ class Recibo(unittest.TestCase):
         ui.modal_text.return_value = receipt.replace("Pedido gravado", "Pedido não gravado")
         with self.assertRaisesRegex(RuntimeError, "falha"):
             Desktop.receipt(ui, "81000239")
+
+    def test_troca_de_janela_entre_bloqueio_e_recibo(self):
+        from test_robo import Simulated316
+        ui = object.__new__(CloudDesktop)
+        ui.flow = workflow()
+        ui.until = Simulated316().until
+        box = (0, 0, 299, 144)
+        interim = Dialog(10, box, "desconhecido", "Informação")
+        final = Dialog(22, box, "recibo", "Pedido gravado com o número: 81000243")
+        ui.modal = Mock(side_effect=[interim, final])
+        self.assertEqual(ui.receipt("81000243"), (final, "81000243"))
+        self.assertEqual(ui.modal.call_count, 2)
+        ui.modal = Mock(side_effect=[interim, final])
+        with self.assertRaisesRegex(RuntimeError, "divergente"):
+            ui.receipt("81000244")
 
     def test_ok_vinculado_ao_numero_mesmo_apos_redesenho(self):
         surface = Image.new("RGB",(900,590),"white")

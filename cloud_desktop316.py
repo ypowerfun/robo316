@@ -417,6 +417,11 @@ class CloudDesktop(Desktop):
         finally:
             self.awaiting_save = False
 
+    def receipt_messages(self, dialog):
+        # modal() já capturou título e texto deste quadro. Outra captura pode
+        # pertencer ao recibo seguinte enquanto o GraphOn redesenha a janela.
+        yield dialog.message
+
     def receipt(self, expected, *, allow_blocks=False):
         self.reading_receipt = True
         return super().receipt(expected, allow_blocks=allow_blocks)

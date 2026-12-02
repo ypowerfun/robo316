@@ -89,6 +89,7 @@ class Inputs(unittest.TestCase):
 
 
 class Simulated316:
+    receipt_messages = Desktop.receipt_messages
     continue_blocks = Desktop.continue_blocks
     customer_tax_ids = {}
     def header_recipient(self, expected):
@@ -310,6 +311,7 @@ class Execution(unittest.TestCase):
     def test_recibo_positivo(self):
         ui = Mock(flow=workflow())
         ui.is_blocks.return_value = False
+        ui.receipt_messages = lambda h: Desktop.receipt_messages(ui, h)
         ui.until.side_effect = lambda probe, label: probe()
         ui.modal_text.return_value = "Pedido de Venda Nº 71000319 gravado com sucesso."
         self.assertEqual(Desktop.receipt(ui, "71000319")[1], "71000319")
