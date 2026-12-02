@@ -56,6 +56,20 @@ def customer_field_ocr(image, field, cfg):
     return read_ocr_field(field, text.strip())
 
 
+def branch_code_ocr(image, cfg):
+    """Isola os caracteres no edit curto de Filial ou Filial NF após o Tab."""
+    from PIL import Image, ImageOps
+    gray = image.convert("L")
+    if gray.width > 5 and gray.height > 7:
+        inner = gray.crop((1, 2, gray.width-1, gray.height-2))
+        padded = ImageOps.expand(inner, border=5, fill=inner.getpixel((inner.width-1, 0)))
+        zoom = padded.resize((padded.width*4, padded.height*4), Image.Resampling.LANCZOS)
+        value = read_ocr_field("filial", recognize(zoom, cfg, layout=7).strip())
+        if re.fullmatch(r"[0-9]+[A-Z]?", value):
+            return value
+    return read_ocr_field("filial", recognize(gray.resize((gray.width*3, gray.height*3)), cfg, layout=7).strip())
+
+
 def free_text_ocr(image, cfg):
     """Lê um campo de texto livre (ex.: Obs. 2) sem a moldura esquerda do controle."""
     from PIL import Image, ImageOps
@@ -417,6 +431,8 @@ class Desktop:
             # WM_GETTEXT também lê controles nativos de outro processo.
             return self.native.text(child).strip()
         image = self.grab(box)
+        if field in ("filial", "filial_nf"):
+            return branch_code_ocr(image, self.cfg)
         if field == "pedido":
             return order_number_ocr(image, self.cfg)
         if field == "contador":
@@ -575,7 +591,7 @@ class Desktop:
     def type_character(self, char):
         self.native.character(char)
 
-    def write(self, screen, field, value, *, combo=False, numeric=False):
+    def write(self, screen, field, value, *, combo=False, numeric=False, commit_tab=False):
         from decimal import Decimal, InvalidOperation
         self.click_field(screen, field)
         h = self.wait_input(screen, field)
@@ -587,10 +603,20 @@ class Desktop:
                 raise RuntimeError("O foco mudou durante o preenchimento.")
             self.type_character(char)
         self.pause()
+        if commit_tab:
+            # O GraphOn pode manter a seleção e o cursor desenhados no código
+            # até o WinThor validar a filial na saída do campo.
+            if self.wait_input(screen, field) != h:
+                raise RuntimeError(f"A janela mudou antes de confirmar {field}.")
+            self.press(h, "TAB")
+            self.pause()
         actual = ""
         def matches():
             nonlocal actual
-            actual = self.read(screen, field)
+            observed = self.read(screen, field)
+            if commit_tab and observed != value and observed != actual:
+                self.waiting(f"{field} após Tab: solicitado {value!r}, lido {observed!r}")
+            actual = observed
             if numeric:
                 try:
                     return Decimal(actual.replace(",", ".")) == Decimal(value.replace(",", "."))
@@ -601,7 +627,9 @@ class Desktop:
                 return text_key(actual) == text_key(value)
             return actual == value
         try:
-            self.until(matches, f"atualização do campo {field}")
+            self.until(matches, f"atualização do campo {field}", stable=commit_tab)
+        except ModalOpen as exc:
+            raise ModalOpen(f"{field}: solicitado {value!r}, última leitura {actual!r}. {exc}") from exc
         except TimeoutError as exc:
             raise RuntimeError(f"{field}: solicitado {value!r}, última leitura {actual!r}.") from exc
 

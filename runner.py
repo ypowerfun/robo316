@@ -349,9 +349,13 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
         log(f"conferindo {field}", solicitado=value)
         ui.wait_input(header, field)
         if ui.sample(lambda: ui.read(header, field), f"leitura de {field}") != value:
-            ui.write(header, field, value, combo=field == "tipo_venda")
-            ui.key(header, "TAB")
-            ui.until(lambda: ui.read(header, field) == value, f"{field} atualizado", stable=True)
+            if field in ("filial", "filial_nf"):
+                ui.write(header, field, value, commit_tab=True)
+            else:
+                ui.write(header, field, value, combo=True)
+                ui.key(header, "TAB")
+                ui.until(lambda: ui.read(header, field) == value, f"{field} atualizado", stable=True)
+        log(f"{field} confirmado", valor=value)
     ui.freight_anchor = None
     with ui.follow_window("pedido"):
         select_freight(ui, dialogs["frete"], log)

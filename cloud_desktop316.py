@@ -437,9 +437,11 @@ class CloudDesktop(Desktop):
         if not self.gui.IsWindowEnabled(h):
             raise Loading("Formulário temporariamente desabilitado.")
         if not self.title_is(h, screen):
-            if self.modal() is None:
+            dialog = self.modal()
+            if dialog is None:
                 raise Loading("A sessão ainda está mudando de tela.")
-            raise ModalOpen(f"Mensagem sobre a tela {screen} no AppController.")
+            detail = " ".join(dialog.message.split())[:200]
+            raise ModalOpen(f"Mensagem sobre a tela {screen} no AppController ({dialog.kind}): {detail}")
         if not self.gui.IsWindowEnabled(self.hwnd):
             raise Loading("A venda aguarda o fechamento de uma mensagem.")
         return self.hwnd
