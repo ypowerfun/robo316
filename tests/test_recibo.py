@@ -34,7 +34,13 @@ class Recibo(unittest.TestCase):
         ui = object.__new__(CloudDesktop)
         ui.cfg, ui.flow = settings(), workflow()
         ui.modal = Mock(side_effect=[current,current,None])
-        ui.until = lambda probe,label: probe()
+        ui.published_receipt = Mock(return_value=None)
+        ui.gui, ui.foreground = Mock(), Mock()
+        ui.title_is = Mock(return_value=True)
+        def until(probe, label, **options):
+            self.assertFalse(probe())
+            self.assertTrue(probe())
+        ui.until = until
         ui.click = Mock()
         ui.button(old,["OK","Fechar"])
         (x,y),hwnd = ui.click.call_args.args
@@ -82,3 +88,69 @@ class Recibo(unittest.TestCase):
             with self.assertRaisesRegex(Loading, "mesmo recibo"):
                 ui.click_receipt_proxy((682,391),20,{"81000239"})
             self.assertEqual(ui.native.click_settled.call_count,1)
+
+    def test_ok_manual_retorna_com_f9_no_mesmo_pedido(self):
+        from runner import return_to_selection
+        for screen, number, f9 in (("cabecalho","81000242",True),("selecao","",False),
+                                   ("cabecalho","81000999",False)):
+            with self.subTest(screen=screen,number=number):
+                ui = object.__new__(CloudDesktop)
+                ui.cfg, ui.flow = settings(), workflow()
+                ui.gui, ui.foreground, ui.wait_main, ui.key, ui.click = (Mock() for _ in range(5))
+                ui.hwnd = 30
+                ui.title_is = lambda h, s: s == screen
+                ui.read = Mock(return_value=number)
+                ui.published_receipt = Mock(return_value=None)
+                ui.modal = Mock(return_value=None)
+                def until(probe, label, **options):
+                    result = probe()
+                    if not result:
+                        raise TimeoutError(label)
+                    return result
+                ui.until = until
+                receipt = Dialog(33,(0,0,299,144),"recibo","Pedido gravado com o número: 81000242")
+                if screen == "cabecalho" and not f9:
+                    with self.assertRaises(TimeoutError):
+                        return_to_selection(ui,receipt,"81000242",Mock())
+                else:
+                    return_to_selection(ui,receipt,"81000242",Mock())
+                ui.click.assert_not_called()
+                self.assertEqual(ui.key.call_count,int(f9))
+                if f9:
+                    ui.key.assert_called_with("cabecalho","F9")
+
+    def test_botao_unico_com_foco_e_sublinhado(self):
+        from PIL import ImageDraw
+        from cloud_desktop316 import receipt_footer
+        with Image.open(Path(__file__).with_name("fixtures") / "recibo_bloqueado.png") as image:
+            frame = image.copy()
+        draw = ImageDraw.Draw(frame)
+        for x in range(116,182,2):
+            for y in (95,112):
+                draw.point((x,y),fill="black")
+        draw.line((147,110,153,110),fill="black")
+        cfg = settings()
+        self.assertEqual(receipt_footer(frame,"81000239",cfg),(149,104))
+        self.assertIsNone(receipt_footer(frame,"81000249",cfg))
+        draw.rectangle((15,91,89,116),outline="#555555")
+        self.assertIsNone(receipt_footer(frame,"81000239",cfg))
+
+    def test_janela_destruida_durante_leitura_apos_ok_manual(self):
+        from detector import Loading
+        ui = object.__new__(CloudDesktop)
+        ui.flow = workflow()
+        error = OSError("janela destruída")
+        error.winerror = 1400
+        ui.published_receipt = Mock(side_effect=[error,None])
+        ui.modal = Mock(return_value=None)
+        ui.gui, ui.foreground = Mock(), Mock()
+        ui.title_is = Mock(return_value=True)
+        def until(probe, label, **options):
+            with self.assertRaises(Loading):
+                probe()
+            return probe()
+        ui.until = until
+        ui.click = Mock()
+        ui.button(Dialog(22,(0,0,299,144),"recibo","Pedido gravado com o número: 81000242"),["OK"])
+        ui.click.assert_not_called()
+        self.assertFalse(ui.reading_receipt)

@@ -102,6 +102,33 @@ def painted_receipt(image, origin, hwnd, cfg):
     return None
 
 
+def receipt_footer(image, expected, cfg):
+    """Reconhece o recibo compacto pelo número e pelo botão único no rodapé."""
+    from PIL import Image
+    width, height = image.size
+    gray = image.convert("L").resize((299, 144), Image.Resampling.BILINEAR)
+    line = gray.crop((56, 37, 297, 58)).resize((964, 84), Image.Resampling.LANCZOS)
+    match = SAVED_NUMBER.search(normalized(recognize(line, cfg, layout=7)))
+    if not match:
+        block = gray.crop((55, 34, 298, 81)).resize((972, 188), Image.Resampling.LANCZOS)
+        match = SAVED_NUMBER.search(normalized(recognize(block, cfg, layout=6)))
+    if not match or match[1] != expected:
+        return None
+    # O foco pontilhado e o sublinhado podem tornar o texto OK ilegível. Na
+    # janela de Informação identificada, exigir uma única moldura de botão.
+    mask = gray.point(lambda v: int(v <= 160)).tobytes()
+    centers = set()
+    for y in range(109, 123):
+        row = mask[y*299:(y+1)*299]
+        for edge in re.finditer(rb"(?<!\x01)\x01{58,94}(?!\x01)", row):
+            right = edge.end()-1
+            if sum(mask[(y-i)*299+right] for i in range(1,17)) >= 13:
+                centers.add((edge.start()+right)//2)
+    if not centers or min(centers) < 141 or max(centers) > 157:
+        return None
+    return round(sum(centers)/len(centers)*width/299), round(104*height/144)
+
+
 def painted_continue(image, cfg):
     """Localiza o par Continuar/Cancelar, inclusive quando as duas bordas se tocam."""
     from PIL import Image
@@ -534,6 +561,67 @@ class CloudDesktop(Desktop):
         self.click(point, hwnd)
         return True
 
+    def published_receipt(self, number):
+        """Procura a janela publicada mesmo quando a venda continua em foco."""
+        gui = self.gui
+        handles = []
+        def collect(hwnd, _):
+            handles.append(hwnd)
+            return True
+        gui.EnumWindows(collect, None)
+        if gui.IsWindow(self.hwnd):
+            gui.EnumChildWindows(gui.GetAncestor(self.hwnd, 2), collect, None)
+        matches = []
+        for hwnd in handles:
+            if (not gui.IsWindowVisible(hwnd) or not gui.IsWindowEnabled(hwnd)
+                    or gui.GetClassName(hwnd) != "DisplayClientWindowClass"
+                    or not self.same_connection(self.process.GetWindowThreadProcessId(hwnd)[1])):
+                continue
+            left, top, right, bottom = box = gui.GetWindowRect(hwnd)
+            if not (230 <= right-left <= 510 and 108 <= bottom-top <= 250):
+                continue
+            image = grab(box)
+            local = receipt_footer(image, number, self.cfg)
+            if local:
+                point = left+local[0], top+local[1]
+                if gui.WindowFromPoint(point) == hwnd:
+                    matches.append((hwnd, box, point))
+        if len(matches) > 1:
+            raise Loading("Há mais de um recibo visível com o mesmo número.")
+        return matches[0] if matches else None
+
+    def acknowledge_published(self, target, number, method):
+        hwnd, box, point = target
+        gui = self.gui
+        def verify():
+            self.check()
+            left, top, right, bottom = box
+            number_point = left+round((right-left)*0.86), top+round((bottom-top)*0.34)
+            if (not gui.IsWindow(hwnd) or gui.GetForegroundWindow() not in
+                    (gui.GetAncestor(hwnd, 2), gui.GetAncestor(self.hwnd, 2))
+                    or not self.same_connection(self.process.GetWindowThreadProcessId(hwnd)[1])
+                    or gui.GetWindowRect(hwnd) != box or not gui.IsWindowEnabled(hwnd)
+                    or gui.WindowFromPoint(point) != hwnd or gui.WindowFromPoint(number_point) != hwnd):
+                raise Loading("A janela do recibo mudou durante a confirmação.")
+            local = receipt_footer(grab(box), number, self.cfg)
+            if not local or (box[0]+local[0], box[1]+local[1]) != point:
+                raise Loading("Aguardando o mesmo número e botão no recibo.")
+        verify()
+        if method == "clique":
+            self.native.click_settled(point, verify, self.pause)
+            return
+        if gui.GetAncestor(hwnd, 2) != hwnd:
+            raise Loading("Aguardando o OK na janela publicada.")
+        if gui.GetForegroundWindow() != hwnd:
+            try:
+                gui.SetForegroundWindow(hwnd)
+            except gui.error as exc:
+                raise Loading("Aguardando o foco do próprio recibo.") from exc
+            verify()
+        if gui.GetForegroundWindow() != hwnd:
+            raise Loading("O recibo ainda não está em primeiro plano.")
+        self.native.key("ENTER")
+
     def click_receipt_proxy(self, point, anchor, expected):
         """O GraphOn pode manter a venda ativa e publicar o OK em outro HWND."""
         gui = self.gui
@@ -595,11 +683,10 @@ class CloudDesktop(Desktop):
         accepted = {normalized(v) for v in labels}
         targeted_yes = accepted == {"SIM"} and dialog.kind in ("gravar", "frete")
         target_hwnd = dialog.hwnd
-        def locate():
+        def locate(current):
             nonlocal target_hwnd
             # O GraphOn pode redesenhar a caixa entre a leitura da pergunta e
             # a procura do botão. Sempre obter a posição da leitura atual.
-            current = self.modal()
             if dialog.kind == "recibo":
                 if not current or current.kind != "recibo":
                     raise Loading("Aguardando o recibo para fechar.")
@@ -650,32 +737,69 @@ class CloudDesktop(Desktop):
                 return points[0]
             raise Loading(f"Mensagem {current.kind} em {current.rect}: {len(points)} botão(ões) com o rótulo; "
                           f"OCR: {' '.join(w for w, *_ in tokens)[:120]!r}.")
-        def activate():
-            point = locate()
-            if not point:
-                return False
-            try:
-                self.click(point, target_hwnd)
-            except Covered:
-                numbers = receipt_numbers(dialog.message, self.flow["dialogos"])
-                if len(numbers) != 1:
-                    raise
-                self.click_receipt_proxy(point, target_hwnd, numbers)
-            return True
         label = "botão " + "/".join(labels)
         if dialog.kind == "recibo" and "OK" in accepted:
-            self.until(activate, label)
-        else:
-            point = self.until(locate, label)
-            self.click(point, target_hwnd)
+            numbers = receipt_numbers(dialog.message, self.flow["dialogos"])
+            if len(numbers) != 1:
+                raise RuntimeError("Número ambíguo no recibo.")
+            number, = numbers
+            sent = []
+            last_sent = 0.0
+            def acknowledged():
+                nonlocal last_sent
+                target = self.published_receipt(number)
+                if target:
+                    # A tecla padrão só se aplica ao próprio diálogo em foco.
+                    # Se continuar presente, tentar o clique após o redesenho.
+                    if len(sent) >= 2 or sent and time.monotonic()-last_sent < 1.2:
+                        return False
+                    if not sent:
+                        method = "Enter" if self.gui.GetForegroundWindow() == target[0] else "clique"
+                    else:
+                        method = "clique" if sent[0] == "Enter" else "Enter"
+                    self.acknowledge_published(target, number, method)
+                    sent.append(method)
+                    last_sent = time.monotonic()
+                    self.waiting(f"fechamento do recibo {number} após {method} no OK")
+                    return False
+                current = self.modal()
+                if not current:
+                    # O operador também pode ter fechado o OK. O retorno da
+                    # venda será conferido novamente antes de enviar F9.
+                    h = self.foreground()
+                    return (self.gui.IsWindowEnabled(h) and
+                            (self.title_is(h, "selecao") or
+                             self.title_is(h, "cabecalho") and self.read("cabecalho", "pedido") == number))
+                if sent:
+                    return False
+                point = locate(current)
+                if not point:
+                    return False
+                try:
+                    self.click(point, target_hwnd)
+                except Covered:
+                    self.click_receipt_proxy(point, target_hwnd, numbers)
+                sent.append("clique")
+                last_sent = time.monotonic()
+                return False
+            def observe():
+                try:
+                    return acknowledged()
+                except Exception as exc:
+                    # ERROR_INVALID_WINDOW_HANDLE: o operador pode fechar a
+                    # caixa entre EnumWindows e a leitura de seus controles.
+                    if getattr(exc, "winerror", None) == 1400:
+                        raise Loading("Conferindo a tela após o fechamento do recibo.") from exc
+                    raise
+            self.until(observe, label, stable=True)
+            self.reading_receipt = False
+            return
+        point = self.until(lambda: locate(self.modal()), label)
+        self.click(point, target_hwnd)
         def closed():
             next_dialog = self.modal()
-            if dialog.kind == "recibo":
-                return not next_dialog or next_dialog.kind != "recibo"
             return not next_dialog or (next_dialog.hwnd,next_dialog.kind) != (target_hwnd,dialog.kind)
         self.until(closed, "fechamento da mensagem no AppController")
-        if dialog.kind == "recibo":
-            self.reading_receipt = False
 
     def type_character(self, char):
         self.native.remote_character(char)
