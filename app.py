@@ -81,6 +81,8 @@ class Panel:
         self.halt.grid(row=12, sticky="ew", pady=(3, 0))
         self.inspect_button = ttk.Button(root, text="Verificar controles em segundo plano", command=self.inspect_controls)
         self.inspect_button.grid(row=2, sticky="ew", padx=6, pady=3)
+        self.pending_button = ttk.Button(root, text="Conferir pedidos pendentes…", command=self.review_pending)
+        self.pending_button.grid(row=3, sticky="ew", padx=6, pady=(0, 3))
         self.dest.trace_add("write", lambda *_: self.refresh())
         self.origin.trace_add("write", lambda *_: self.refresh())
         self.refresh()
@@ -100,6 +102,72 @@ class Panel:
             except Exception as exc:
                 self.events.put(("diagnostico", f"Falha ao verificar os controles: {exc}"))
         threading.Thread(target=work, daemon=True).start()
+
+    def review_pending(self):
+        """Concilia as gravações "a conferir" depois de consultar o número no WinThor."""
+        if self.running or self.reading:
+            return
+        from conferir import pending, reconcile
+        win = tk.Toplevel(self.root)
+        win.title("Pedidos a conferir")
+        win.transient(self.root)
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+        frame = ttk.Frame(win, padding=10)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, wraplength=360, justify="left", text=(
+            "O robô registra o número antes do F2. Quando a gravação não é confirmada, "
+            "o arquivo fica bloqueado até você conferir o número no WinThor.")).pack(anchor="w")
+        listing = tk.Listbox(frame, width=52, height=6, activestyle="none", exportselection=False)
+        listing.pack(fill="both", expand=True, pady=6)
+        status = tk.StringVar()
+        ttk.Label(frame, textvariable=status, wraplength=360).pack(anchor="w")
+        buttons = ttk.Frame(frame)
+        buttons.pack(fill="x", pady=(8, 0))
+        rows = []
+
+        def load(message=None):
+            rows[:] = pending()
+            listing.delete(0, "end")
+            for number, origin in rows:
+                listing.insert("end", f"{number}   ·   {Path(origin or '').name or 'origem não registrada'}")
+            if rows:
+                listing.selection_set(0)
+            for button in (saved, discarded):
+                button.configure(state="normal" if rows else "disabled")
+            status.set(message or (f"{len(rows)} pedido(s) a conferir. Selecione um número."
+                                   if rows else "Nenhum pedido a conferir."))
+
+        def decide(created):
+            chosen = listing.curselection()
+            if not chosen:
+                status.set("Selecione um número na lista.")
+                return
+            number, origin = rows[chosen[0]]
+            name = Path(origin or "").name or "a origem"
+            if created:
+                question = (f"O pedido {number} aparece GRAVADO no WinThor?\n\n"
+                            f"Ele será registrado como criado e {name} não será lançado de novo.")
+            else:
+                question = (f"O pedido {number} NÃO foi gravado no WinThor?\n\n"
+                            "Confirme que ele não existe ou que foi cancelado (F9). "
+                            f"{name} ficará liberado e a próxima execução criará um novo pedido.")
+            if not messagebox.askyesno("Conferir pedido", question, icon="warning", parent=win):
+                return
+            try:
+                message = reconcile(number, created)
+            except Exception as exc:
+                messagebox.showerror("Conferir pedido", str(exc), parent=win)
+                message = None
+            load(message)
+
+        saved = ttk.Button(buttons, text="Foi gravado", command=lambda: decide(True))
+        saved.pack(side="left")
+        discarded = ttk.Button(buttons, text="Não foi gravado", command=lambda: decide(False))
+        discarded.pack(side="left", padx=4)
+        ttk.Button(buttons, text="Fechar", command=win.destroy).pack(side="right")
+        load()
+        win.grab_set()
 
     def details(self):
         try:
@@ -128,6 +196,7 @@ class Panel:
         self.halt.configure(state="normal" if self.running else "disabled")
         state = "disabled" if self.running or self.reading else "normal"
         self.inspect_button.configure(state=state)
+        self.pending_button.configure(state=state)
         for w in (self.add, self.clear, self.dest_field, self.origin_field):
             w.configure(state=state)
         entries = []
@@ -242,6 +311,9 @@ class Panel:
                     for key, label in [("ja_criados", "Já criados"), ("a_conferir", "Verificar gravação na 316")]:
                         if data[key]:
                             lines.append(f"{label}: {', '.join(data[key])}")
+                    if data["a_conferir"]:
+                        lines.append("Depois de consultar o número no WinThor, use "
+                                     "\"Conferir pedidos pendentes…\" no painel.")
                     if data["erro"]:
                         lines.append(data["erro"])
                     lines.append(f"Log: {data['log']}")

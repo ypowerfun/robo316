@@ -475,7 +475,8 @@ def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
                             report["ja_criados"].append(number)
                             log("pedido já criado", numero=number)
                             continue
-                        raise RuntimeError(f"Gravação anterior a conferir no WinThor: {number}.")
+                        raise RuntimeError(f"Gravação anterior a conferir no WinThor: {number}. "
+                                   "Consulte o número e use \"Conferir pedidos pendentes…\" no painel.")
                     process_order(ui, current, branch, nf, cfg, history, report, log)
         except Exception as exc:
             report["erro"] = str(exc)

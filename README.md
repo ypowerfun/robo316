@@ -84,7 +84,7 @@ Faça uma tela por vez. O terminal informa o campo a ser apontado. Use F8 para c
 
 A pasta `execucoes` contém um log JSONL por lote, a imagem da janela em caso de erro após a conexão e o histórico local em SQLite. O log registra o arquivo, o cliente, a filial de saída, o produto, a quantidade e a linha de origem. Um aviso inesperado ou uma perda de foco interrompe o lote. Antes de reiniciar, confira o pedido que ficou aberto e retorne à tela de seleção de cliente.
 
-A tentativa de gravação é registrada antes de F2. Se o recibo não puder ser confirmado, o número do cabeçalho aparece como **a conferir**. Consulte esse número no WinThor. Depois de conferir, execute **apenas o comando correspondente ao resultado**.
+A tentativa de gravação é registrada antes de F2. Se o recibo não puder ser confirmado, o número do cabeçalho aparece como **a conferir**. Consulte esse número no WinThor. Depois de conferir, clique em **Conferir pedidos pendentes…** no painel, selecione o número e escolha **Foi gravado** ou **Não foi gravado**. O painel pede confirmação antes de alterar o histórico. O mesmo pode ser feito no terminal, executando **apenas o comando correspondente ao resultado**.
 
 ```bat
 runtime\python.exe conferir.py NUMERO criado

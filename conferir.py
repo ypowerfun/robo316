@@ -6,6 +6,19 @@ from contextlib import closing
 from runner import exclusive, execution_folder
 
 
+def pending():
+    """Gravações registradas antes do F2 e ainda sem confirmação: [(numero, origem)]."""
+    db_path = execution_folder() / "historico.sqlite"
+    if not db_path.is_file():
+        return []
+    with closing(sqlite3.connect(db_path)) as db:
+        try:
+            return db.execute("SELECT numero, origem FROM pedidos WHERE estado='a conferir' "
+                              "ORDER BY numero").fetchall()
+        except sqlite3.OperationalError:
+            return []  # Histórico criado sem nenhum pedido.
+
+
 def reconcile(number, created):
     folder = execution_folder()
     db_path = folder / "historico.sqlite"
@@ -17,10 +30,9 @@ def reconcile(number, created):
             raise ValueError("O número não corresponde a uma única gravação pendente.")
         if created:
             db.execute("UPDATE pedidos SET estado='criado' WHERE chave=?", records[0])
-            print(f"Pedido {number} registrado no histórico como criado.")
-        else:
-            db.execute("DELETE FROM pedidos WHERE chave=?", records[0])
-            print(f"Origem do pedido {number} liberada para nova execução.")
+            return f"Pedido {number} registrado no histórico como criado."
+        db.execute("DELETE FROM pedidos WHERE chave=?", records[0])
+        return f"Origem do pedido {number} liberada para nova execução."
 
 
 if __name__ == "__main__":
@@ -28,4 +40,4 @@ if __name__ == "__main__":
     parser.add_argument("numero")
     parser.add_argument("resultado", choices=["criado", "nao-gravado"])
     args = parser.parse_args()
-    reconcile(args.numero, args.resultado == "criado")
+    print(reconcile(args.numero, args.resultado == "criado"))
