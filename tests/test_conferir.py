@@ -12,6 +12,8 @@ from runner import History
 
 
 class Order:
+    branch, receiving_branch, recipient = "58", "", "20676"
+
     def __init__(self, key, source):
         self.key, self.source = key, source
 
@@ -63,3 +65,27 @@ class Conferir(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "única gravação pendente"):
             conferir.reconcile("99999999", True)
         self.assertEqual(len(conferir.pending()), 1)
+
+    def test_filial_e_cliente_efetivos_apos_confirmacao(self):
+        with self.history()[0] as db:
+            history = History(db)
+            order = Order("a", "um.pdf")
+            order.receiving_branch, order.recipient = "1A", "12345"
+            history.pending(order, "81000239")
+            self.assertEqual(conferir.created_orders(), [])
+            history.created(order, "81000239")
+        self.assertEqual(conferir.created_orders(), [("1A", "12345", "81000239")])
+
+    def test_recupera_pendente_de_versao_anterior(self):
+        import json
+        folder = Path(self.folder.name)
+        with closing(sqlite3.connect(folder / "historico.sqlite")) as db, db:
+            db.execute("CREATE TABLE pedidos (chave TEXT PRIMARY KEY, estado TEXT, numero TEXT, origem TEXT)")
+            db.execute("INSERT INTO pedidos VALUES ('a','a conferir','81000239','um.pdf')")
+        record = dict(evento="iniciando gravação", numero_em_tela="81000239", arquivo="um.pdf",
+                      filial_origem="58", cliente_316="20676")
+        (folder / "anterior.jsonl").write_text(json.dumps(record), encoding="utf-8")
+        conferir.reconcile("81000239", True)
+        with self.history()[0] as db:
+            self.assertEqual(History(db).state(Order("a","um.pdf")), ("criado","81000239"))
+        self.assertEqual(conferir.created_orders({"58":"20676"}), [("58","20676","81000239")])

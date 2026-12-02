@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from detector import ActiveLoading, Desktop, Loading, ModalOpen, loading_text, normalized, painted_buttons
+from detector import ActiveLoading, Desktop, Loading, ModalOpen, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
 from graphon import cloud_form, fits, grab, screen_name, words
 from ocr import recognize
 
@@ -17,6 +17,7 @@ class Dialog:
     kind: str
     message: str
     yes_point: tuple | None = None
+    ok_point: tuple | None = None
 
 
 def dialog_kind(message, rules):
@@ -30,7 +31,7 @@ def dialog_kind(message, rules):
     if (re.search(r"\bBLOQUEADOS\b", text) and re.search(r"\bLIBERADOS\b", text)
             and re.search(r"\b(?:BLOQUEIO COMERCIAL|MOTIVO BLOQ)\b", text)):
         return "bloqueios"
-    if re.search(rules["numero"], message, re.I) and re.search(rules["recibo_final"], text):
+    if receipt_numbers(message, rules) and re.search(rules["recibo_final"], text):
         return "recibo"
     if re.search(r"\b(?:CONFIRMACAO|ADVERTENCIA|ATENCAO|ERRO|AVISO|INFORMACAO)\b", text) and re.search(
             r"\b(?:OK|SIM|FECHAR|CONTINUAR|NAO)\b", text):
@@ -69,6 +70,35 @@ def painted_confirmation(image, origin, hwnd, phrases, cfg):
                 x0, y0 = origin
                 rect = (x0+left, y0+y-79, x0+right+36, y0+y+1)
                 return Dialog(hwnd, rect, kind, phrase, (x0+mid, y0+y-12))
+    return None
+
+
+def painted_receipt(image, origin, hwnd, cfg):
+    """Lê a frase e o OK no mesmo quadro de Informação da 316."""
+    from PIL import Image
+    gray = image.convert("L")
+    width, height = gray.size
+    dark = gray.point(lambda v: int(v <= 145)).tobytes()
+    edge = re.compile(rb"(?<!\x01)\x01{58,95}(?!\x01)")
+    for y in range(78, height):
+        row = dark[y*width:(y+1)*width]
+        for run in edge.finditer(row):
+            left, right = run.span()
+            if sum(dark[(y-i)*width+right-1] for i in range(1,17)) < 14:
+                continue
+            middle = (left + right) // 2
+            label = gray.crop((middle-14, y-21, middle+14, y-4)).resize((112,68), Image.Resampling.LANCZOS)
+            if normalized(recognize(label, cfg, layout=7)).strip("._ ") != "OK":
+                continue
+            # Na janela publicada, a primeira linha começa à direita do ícone
+            # de informação e acima da segunda linha (a posição comercial).
+            box = (max(0, middle-91), y-79, min(width, middle+146), y-59)
+            line = gray.crop(box)
+            text = recognize(line.resize((line.width*4, line.height*4), Image.Resampling.LANCZOS), cfg, layout=7)
+            if SAVED_NUMBER.fullmatch(normalized(text).strip(" .")):
+                x0, y0 = origin
+                return Dialog(hwnd, (x0+box[0], y0+box[1], x0+box[2], y0+y+1),
+                              "recibo", text, ok_point=(x0+middle, y0+y-12))
     return None
 
 
@@ -360,6 +390,25 @@ class CloudDesktop(Desktop):
         finally:
             self.awaiting_save = False
 
+    def receipt(self, expected, *, allow_blocks=False):
+        self.reading_receipt = True
+        return super().receipt(expected, allow_blocks=allow_blocks)
+
+    def matches_process(self, hwnd):
+        if super().matches_process(hwnd):
+            return True
+        if not getattr(self, "reading_receipt", False):
+            return False
+        pid = self.process.GetWindowThreadProcessId(hwnd)[1]
+        if not self.same_connection(pid):
+            return False
+        owner = self.gui.GetWindow(hwnd, 4)
+        while owner:
+            if owner == self.hwnd:
+                return True
+            owner = self.gui.GetWindow(owner, 4)
+        return False
+
     def modal(self):
         h = self.foreground()
         separate = h != self.hwnd
@@ -378,7 +427,8 @@ class CloudDesktop(Desktop):
         image = grab(bounds).convert("L")
         awaiting_save = getattr(self, "awaiting_save", False)
         caption = self.gui.GetWindowText(h) if separate else ""
-        stamp = (h, bounds, hash(image.tobytes()), awaiting_save, caption)
+        reading_receipt = getattr(self, "reading_receipt", False)
+        stamp = (h, bounds, hash(image.tobytes()), awaiting_save, caption, reading_receipt)
         if self.dialog_cache and self.dialog_cache[0] == stamp:
             dialog = self.dialog_cache[1]
             if dialog and dialog.kind == "carregando":
@@ -396,6 +446,11 @@ class CloudDesktop(Desktop):
             # O OCR de página pode fundir palavras, trocar o artigo por zero e
             # omitir o Sim dentro do retângulo pontilhado de foco do GraphOn.
             hint = normalized(text)
+            if reading_receipt and kind not in ("bloqueios", "carregando"):
+                located = painted_receipt(image, bounds[:2], h, self.cfg)
+                if located:
+                    self.dialog_cache = (stamp, located)
+                    return located
             if (awaiting_save or separate and image.width <= 360 or
                     "ENTREGA" in hint and ("DESEJ" in hint or "ALTERAR" in hint)):
                 choices = {key: rules[key] for key in ("frete", "gravar")}
@@ -420,6 +475,8 @@ class CloudDesktop(Desktop):
     def modal_text(self, dialog, use_ocr=False):
         current = self.modal()
         if not current or (current.hwnd,current.kind,current.rect) != (dialog.hwnd,dialog.kind,dialog.rect):
+            if dialog.kind == "recibo":
+                raise Loading("Aguardando a atualização da janela do recibo.")
             raise RuntimeError("O diálogo remoto mudou.")
         return current.message
 
@@ -480,21 +537,34 @@ class CloudDesktop(Desktop):
     def button(self, dialog, labels):
         accepted = {normalized(v) for v in labels}
         targeted_yes = accepted == {"SIM"} and dialog.kind in ("gravar", "frete")
+        target_hwnd = dialog.hwnd
         def locate():
+            nonlocal target_hwnd
             # O GraphOn pode redesenhar a caixa entre a leitura da pergunta e
             # a procura do botão. Sempre obter a posição da leitura atual.
             current = self.modal()
+            if dialog.kind == "recibo":
+                if not current or current.kind != "recibo":
+                    raise Loading("Aguardando o recibo para fechar.")
+                rules = self.flow["dialogos"]
+                if receipt_numbers(current.message, rules) != receipt_numbers(dialog.message, rules):
+                    raise RuntimeError("O número do recibo mudou antes do OK.")
+                target_hwnd = current.hwnd
+                if current.ok_point and "OK" in accepted:
+                    if self.modal() != current:
+                        return False
+                    return current.ok_point
             if targeted_yes and (current is None or current.kind == "desconhecido"):
                 return False
-            if not current or (current.hwnd, current.kind) != (dialog.hwnd, dialog.kind):
+            if not current or (current.hwnd, current.kind) != (target_hwnd, dialog.kind):
                 raise RuntimeError("O diálogo remoto mudou.")
-            if not targeted_yes and current.rect != dialog.rect:
+            if not targeted_yes and dialog.kind != "recibo" and current.rect != dialog.rect:
                 raise RuntimeError("O diálogo remoto mudou.")
             if current.yes_point and accepted == {"SIM"}:
                 return current.yes_point
-            if dialog.hwnd != self.hwnd:
-                buttons = [c for c in self.native.descendants(dialog.hwnd)
-                           if "button" in self.gui.GetClassName(c).lower()
+            if current.hwnd != self.hwnd:
+                buttons = [c for c in self.native.descendants(current.hwnd)
+                           if self.gui.IsWindowVisible(c) and "button" in self.gui.GetClassName(c).lower()
                            and normalized(self.native.text(c)) in accepted]
                 if buttons:
                     if len(buttons) == 1 and self.gui.IsWindowEnabled(buttons[0]):
@@ -524,10 +594,12 @@ class CloudDesktop(Desktop):
             raise Loading(f"Mensagem {current.kind} em {current.rect}: {len(points)} botão(ões) com o rótulo; "
                           f"OCR: {' '.join(w for w, *_ in tokens)[:120]!r}.")
         point = self.until(locate, "botão " + "/".join(labels))
-        self.click(point, dialog.hwnd)
+        self.click(point, target_hwnd)
+        if dialog.kind == "recibo":
+            self.reading_receipt = False
         def closed():
             next_dialog = self.modal()
-            return not next_dialog or (next_dialog.hwnd,next_dialog.kind) != (dialog.hwnd,dialog.kind)
+            return not next_dialog or (next_dialog.hwnd,next_dialog.kind) != (target_hwnd,dialog.kind)
         self.until(closed, "fechamento da mensagem no AppController")
 
     def type_character(self, char):

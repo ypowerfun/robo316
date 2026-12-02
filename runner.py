@@ -96,15 +96,23 @@ class History:
     def __init__(self, db):
         self.db = db
         db.execute("""CREATE TABLE IF NOT EXISTS pedidos
-            (chave TEXT PRIMARY KEY, estado TEXT NOT NULL, numero TEXT, origem TEXT)""")
+            (chave TEXT PRIMARY KEY, estado TEXT NOT NULL, numero TEXT, origem TEXT,
+             filial TEXT, cliente TEXT)""")
+        columns = {r[1] for r in db.execute("PRAGMA table_info(pedidos)")}
+        with db:
+            for name in ("filial", "cliente"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE pedidos ADD COLUMN {name} TEXT")
 
     def state(self, order):
         return self.db.execute("SELECT estado,numero FROM pedidos WHERE chave=?", (order.identity(),)).fetchone()
 
     def pending(self, order, expected):
         with self.db:
-            self.db.execute("INSERT INTO pedidos VALUES (?, 'a conferir', ?, ?)",
-                            (order.identity(), expected, order.source))
+            self.db.execute("INSERT INTO pedidos (chave, estado, numero, origem, filial, cliente) "
+                            "VALUES (?, 'a conferir', ?, ?, ?, ?)",
+                            (order.identity(), expected, order.source, order.receiving_branch or order.branch,
+                             order.recipient))
 
     def created(self, order, number):
         with self.db:
@@ -404,6 +412,7 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
 def return_to_selection(ui, receipt, number, log):
     header = "cabecalho"
     ui.button(receipt, ui.flow["dialogos"]["fechar_recibo"])
+    log("recibo fechado", numero=number)
     # Na tela inicial F9 localiza cliente. Só usar F9 se o pedido confirmado continuar aberto.
     def after_receipt():
         if ui.modal():
@@ -468,8 +477,9 @@ def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
                     ui.attach()
                 else:
                     ui.attach(selected)
-                for current in orders:
+                for index, current in enumerate(orders, 1):
                     ui.check()
+                    log("pedido na fila", indice_pedido=index, total_pedidos=len(orders))
                     previous = history.state(current)
                     if previous:
                         status, number = previous

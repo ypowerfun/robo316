@@ -119,6 +119,8 @@ class Order:
     items: list[Item] = field(default_factory=list)
     source_notes: dict = field(default_factory=dict)
 
+    receiving_branch: str = ""
+
     def identity(self):
         # Sem número comercial, pedidos de arquivos diferentes continuam independentes.
         source = Path(self.source).resolve()

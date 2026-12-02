@@ -23,6 +23,7 @@ instalador-graphon/
 !tests/fixtures/total_obs2_vazio.png
 !tests/fixtures/confirmacao_gravar.png
 !tests/fixtures/rodape_bloqueios.png
+!tests/fixtures/recibo_bloqueado.png
 !tests/fixtures/base.xlsx
 !tests/fixtures/itens.csv
 !tests/fixtures/pedido.pdf

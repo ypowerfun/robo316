@@ -1,5 +1,6 @@
 """Concilia um único pedido após a conferência do número no WinThor."""
 import argparse
+import json
 import sqlite3
 from contextlib import closing
 
@@ -17,6 +18,49 @@ def pending():
                               "ORDER BY numero").fetchall()
         except sqlite3.OperationalError:
             return []  # Histórico criado sem nenhum pedido.
+
+
+def created_orders(clients=None):
+    """Histórico confirmado, incluindo pedidos conciliados de instalações anteriores."""
+    folder = execution_folder()
+    path = folder / "historico.sqlite"
+    if not path.is_file():
+        return []
+    with closing(sqlite3.connect(path)) as db:
+        columns = {r[1] for r in db.execute("PRAGMA table_info(pedidos)")}
+        if not columns:
+            return []
+        fields = "filial, cliente" if {"filial", "cliente"} <= columns else "NULL, NULL"
+        rows = db.execute(f"SELECT {fields}, numero, origem FROM pedidos "
+                          "WHERE estado='criado' ORDER BY rowid DESC").fetchall()
+    missing = {(number, source) for branch, client, number, source in rows if not branch or not client}
+    legacy = {}
+    if missing:
+        clients = clients or {}
+        for log in folder.glob("*.jsonl"):
+            with log.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict) or event.get("evento") != "iniciando gravação":
+                        continue
+                    key = event.get("numero_em_tela"), event.get("arquivo")
+                    if key in missing:
+                        client = event.get("cliente_316")
+                        branch = event.get("filial_origem")
+                        if clients.get(branch) != client:
+                            matches = [b for b, c in clients.items() if c == client]
+                            branch = matches[0] if len(matches) == 1 else None
+                        legacy.setdefault(key, set()).add((branch, client))
+    result = []
+    for branch, client, number, source in rows:
+        matches = legacy.get((number, source), set())
+        if len(matches) == 1:
+            branch, client = next(iter(matches))
+        result.append((branch or "—", client or "—", number))
+    return result
 
 
 def reconcile(number, created):

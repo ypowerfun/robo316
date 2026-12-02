@@ -1,6 +1,7 @@
 """Painel lateral da rotina 316."""
 import os
 import queue
+import sqlite3
 import sys
 import threading
 from dataclasses import replace
@@ -24,6 +25,7 @@ class Panel:
         self.closing = False
         self.last_form = self.last_box = None
         self.auto_branch = ""
+        self.queue_progress = ""
         self.events = queue.Queue()
         self.stop = threading.Event()
         root.title("Pedido automático · 316")
@@ -65,7 +67,7 @@ class Panel:
         self.origin = tk.StringVar()
         self.origin_field = ttk.Entry(body, textvariable=self.origin)
         self.origin_field.grid(row=7, sticky="ew")
-        ttk.Label(body, text="Prévia dos pedidos").grid(row=8, sticky="w", pady=(6, 0))
+        ttk.Label(body, text="Fila de pedidos · ordem de execução").grid(row=8, sticky="w", pady=(6, 0))
         box = ttk.Frame(body)
         box.grid(row=9, sticky="nsew")
         self.preview = tk.Text(box, width=25, height=5, wrap="word", font=("Segoe UI", 9), state="disabled")
@@ -83,6 +85,8 @@ class Panel:
         self.inspect_button.grid(row=2, sticky="ew", padx=6, pady=3)
         self.pending_button = ttk.Button(root, text="Conferir pedidos pendentes…", command=self.review_pending)
         self.pending_button.grid(row=3, sticky="ew", padx=6, pady=(0, 3))
+        self.created_button = ttk.Button(root, text="Pedidos criados…", command=self.show_created)
+        self.created_button.grid(row=4, sticky="ew", padx=6, pady=(0, 3))
         self.dest.trace_add("write", lambda *_: self.refresh())
         self.origin.trace_add("write", lambda *_: self.refresh())
         self.refresh()
@@ -102,6 +106,33 @@ class Panel:
             except Exception as exc:
                 self.events.put(("diagnostico", f"Falha ao verificar os controles: {exc}"))
         threading.Thread(target=work, daemon=True).start()
+
+    def show_created(self):
+        from conferir import created_orders
+        try:
+            rows = created_orders(self.clients)
+        except (OSError, ValueError, sqlite3.DatabaseError) as exc:
+            messagebox.showerror("Pedidos criados", str(exc), parent=self.root)
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Pedidos criados")
+        win.transient(self.root)
+        win.grab_set()
+        frame = ttk.Frame(win, padding=8)
+        frame.pack(fill="both", expand=True)
+        table = ttk.Treeview(frame, columns=("Filial", "Cliente", "Pedido"), show="headings", height=10)
+        for name in table["columns"]:
+            table.heading(name, text=name)
+            table.column(name, width=100, anchor="center")
+        for row in rows:
+            table.insert("", "end", values=row)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        table.pack(fill="both", expand=True)
+        if not rows:
+            ttk.Label(win, text="Nenhum pedido confirmado no histórico.").pack(pady=4)
+        ttk.Button(win, text="Fechar", command=win.destroy).pack(pady=4)
 
     def review_pending(self):
         """Concilia as gravações "a conferir" depois de consultar o número no WinThor."""
@@ -197,11 +228,12 @@ class Panel:
         state = "disabled" if self.running or self.reading else "normal"
         self.inspect_button.configure(state=state)
         self.pending_button.configure(state=state)
+        self.created_button.configure(state=state)
         for w in (self.add, self.clear, self.dest_field, self.origin_field):
             w.configure(state=state)
         entries = []
-        for o in self.orders:
-            lines = [f"{Path(o.source).name}  ·  {o.method}", f"Pedido de origem: {o.reference or 'planilha'}",
+        for index, o in enumerate(self.orders, 1):
+            lines = [f"{index}/{len(self.orders)}  ·  {Path(o.source).name}  ·  {o.method}", f"Pedido de origem: {o.reference or 'planilha'}",
                      f"Filial do arquivo: {o.branch}  →  recebe: {branch or o.branch}",
                      f"Cliente 316: {(client or '?') if branch else o.recipient}  ·  Saída / NF: {origin or '—'}",
                      f"{len(o.items)} itens  ·  Início: {o.start}"]
@@ -221,14 +253,14 @@ class Panel:
         if not result:
             return
         paths = list(dict.fromkeys(self.paths + list(result)))
-        self.paths = paths
-        self.orders = []
+        if paths == self.paths:
+            return
         self.reading = True
         self.status.set("Lendo documentos e conferindo produtos…")
         self.refresh()
         def work():
             try:
-                self.events.put(("read", read_batch(paths, self.cfg)))
+                self.events.put(("read", (paths, read_batch(paths, self.cfg))))
             except Exception as exc:
                 self.events.put(("read_error", str(exc)))
         threading.Thread(target=work, daemon=True).start()
@@ -247,8 +279,9 @@ class Panel:
             return
         branch = self.dest.get().strip().upper()
         output = code(self.origin.get().strip(), branch=True)
-        orders = [replace(o, recipient=recipient(branch, self.clients)) if branch else o for o in self.orders]
+        orders = [replace(o, recipient=recipient(branch, self.clients), receiving_branch=branch) if branch else o for o in self.orders]
         self.running = True
+        self.queue_progress = ""
         self.root.attributes("-topmost", False)
         self.stop.clear()
         self.status.set("Localizando a seleção de cliente da 316…")
@@ -285,23 +318,26 @@ class Panel:
                 self.root.after(650, self.dock)
                 continue
             if kind == "log":
-                self.status.set("Aguardando " + data["etapa"] if data["evento"] == "aguardando" else
-                                f"{data['evento']}  {data.get('produto', '')}  {data.get('numero', '')}")
+                if data["evento"] == "pedido na fila":
+                    self.queue_progress = f"{data['indice_pedido']}/{data['total_pedidos']} · "
+                stage = ("Aguardando " + data["etapa"] if data["evento"] == "aguardando"
+                         else f"{data['evento']}  {data.get('produto', '')}  {data.get('numero', '')}")
+                self.status.set(self.queue_progress + stage.strip())
             elif kind == "diagnostico":
                 self.reading = False
                 messagebox.showinfo("Verificação dos controles", data, parent=self.root)
             elif kind == "read":
-                self.orders, self.reading = data, False
-                branches = {o.branch for o in data}
+                self.paths, self.orders = data
+                self.reading = False
+                branches = {o.branch for o in self.orders}
                 suggestion = branches.pop() if len(branches) == 1 else ""
                 if not self.dest.get().strip() or self.dest.get().strip() == self.auto_branch:
                     self.dest.set(suggestion)
                 self.auto_branch = suggestion
-                self.status.set(f"{len(self.paths)} arquivo(s), {len(data)} pedido(s). Confira a prévia.")
+                self.status.set(f"{len(self.paths)} arquivo(s), {len(self.orders)} pedido(s) na fila.")
             elif kind == "read_error":
                 self.reading = False
-                self.paths = []
-                self.status.set("Falha ao ler o lote.")
+                self.status.set(f"Falha ao adicionar. {len(self.orders)} pedido(s) na fila.")
                 messagebox.showerror("Leitura do arquivo", data, parent=self.root)
             elif kind in ("finished", "failure"):
                 self.running = False

@@ -161,6 +161,14 @@ def painted_radio(image, expected_x, expected_y):
         raise Loading(str(exc)) from exc
 
 
+# Formato de recibo emitido inclusive para pedidos gravados com posição B.
+SAVED_NUMBER = re.compile(r"\bPEDIDO\s+GRAVADO\s+COM\s+[O0]\s+NUMERO\s*[:.]?\s*(\d{3,})\b")
+
+
+def receipt_numbers(message, rules):
+    return set(re.findall(rules["numero"], message, re.I)) | set(SAVED_NUMBER.findall(normalized(message)))
+
+
 def workflow():
     flow = json.loads((ROOT / "workflow_316.json").read_text(encoding="utf-8"))
     # Perfis já calibrados conservam as posições. Os dois campos ficam na linha do código.
@@ -732,16 +740,20 @@ class Desktop:
         return True
 
     def receipt(self, expected, *, allow_blocks=False):
-        pattern = self.flow["dialogos"]["numero"]
         def confirmed():
-            h = self.modal()
+            try:
+                h = self.modal()
+            except FocusLost as exc:
+                # A troca entre o bloqueio e Informação pode deixar outro
+                # aplicativo à frente. Nesta espera há apenas leitura.
+                raise Loading("Aguardando o recibo da 316 voltar ao primeiro plano.") from exc
             if not h:
                 return False
             if self.is_blocks(h):
                 return (h, None) if allow_blocks else False
             for ocr in (False, True):
                 message = self.modal_text(h, ocr)
-                numbers = set(re.findall(pattern, message, re.I))
+                numbers = receipt_numbers(message, self.flow["dialogos"])
                 text = normalized(message)
                 if normalized(self.flow["dialogos"]["gravar"]) in text:
                     return False
