@@ -119,6 +119,40 @@ def caption_has(image, label, cfg):
     return False, captions
 
 
+def painted_buttons(image, labels, cfg, origin=(0, 0)):
+    """Centros dos botões desenhados cujo rótulo está em labels.
+
+    O OCR da caixa inteira não lê o botão em foco: a moldura escura e a letra
+    sublinhada (&Sim) somem na leitura. Cada botão é localizado pela borda
+    inferior e pela borda direita escuras e lido separadamente.
+    """
+    from PIL import Image, ImageOps
+    accepted = {re.sub(r"[^A-Z]", "", normalized(x)) for x in labels}
+    gray = image.convert("L")
+    width, height = gray.size
+    dark = gray.point(lambda v: 1 if v <= 145 else 0).tobytes()
+    edge = re.compile(rb"(?<!\x01)\x01{45,140}(?!\x01)")
+    seen, found = [], []
+    for y in range(20, height):
+        for run in edge.finditer(dark, y*width, (y+1)*width):
+            left, right = run.start() - y*width, run.end() - y*width
+            if any(abs(left-a) <= 4 and abs(right-b) <= 4 and 0 <= y-c <= 4 for a, b, c in seen):
+                continue
+            seen.append((left, right, y))
+            # A borda direita do botão desce até a borda inferior.
+            column = [dark[yy*width + right-1] for yy in range(y-16, y)]
+            if sum(column) < 13:
+                continue
+            cell = ImageOps.expand(gray.crop((left+3, y-22, right-3, y-2)), border=6, fill=255)
+            for scale, layout in ((4, 7), (3, 8), (4, 8)):
+                zoom = cell.resize((cell.width*scale, cell.height*scale), Image.Resampling.LANCZOS)
+                text = re.sub(r"[^A-Z]", "", normalized(recognize(zoom, cfg, layout=layout)))
+                if text in accepted:
+                    found.append((origin[0] + (left+right)//2, origin[1] + y-12))
+                    break
+    return found
+
+
 def painted_radio(image, expected_x, expected_y):
     from frete_visual import RadioIlegivel, radio_position
     try:
@@ -668,6 +702,9 @@ class Desktop:
             tsv = recognize(image.resize((image.width*scale, image.height*scale)), self.cfg, layout=11, tsv=True)
             words = [r for r in csv.DictReader(io.StringIO(tsv), delimiter="\t")
                      if normalized(r["text"]) in accepted and float(r["conf"]) >= 65]
+            if not words:
+                points = painted_buttons(image, labels, self.cfg, box[:2])
+                return points[0] if len(points) == 1 else False
             if len(words) != 1:
                 return False
             word = words[0]

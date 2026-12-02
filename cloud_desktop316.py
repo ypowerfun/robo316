@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from detector import ActiveLoading, Desktop, Loading, ModalOpen, loading_text, normalized
+from detector import ActiveLoading, Desktop, Loading, ModalOpen, loading_text, normalized, painted_buttons
 from graphon import cloud_form, fits, grab, screen_name, words
 from ocr import recognize
 
@@ -398,6 +398,8 @@ class CloudDesktop(Desktop):
                 if detected:
                     self.modal_text(dialog)
                     return detected.yes_point
+            if not points:
+                points = painted_buttons(image, labels, self.cfg, (l, t))
             if len(points) == 1:
                 self.modal_text(dialog)
                 return points[0]
