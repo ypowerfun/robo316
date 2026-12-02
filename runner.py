@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Event, Thread
 
 from detector import ActiveLoading, Desktop, FocusLost, Loading, ModalOpen, Stopped, loading_text, normalized
-from input_reader import ROOT, cnpj_digits, code, load_clients, quantity_entry, quantity_matches
+from input_reader import ROOT, cnpj_digits, code, load_clients, quantity, quantity_entry, quantity_matches
 
 
 def code_version():
@@ -180,25 +180,80 @@ def select_customer(ui, key):
             raise TimeoutError(f"Cliente {key} após Enter. Última leitura: {reason}.") from exc
 
 
+def lookup_product(ui, key, commit, log):
+    def amount(text):
+        try:
+            return quantity(text, allow_zero=True)
+        except ValueError:
+            return None
+
+    before = ui.until(ui.product_snapshot, "campos do item antes da consulta")
+    empty_slot = before["produto"] == "0" and before["descricao"] == ""
+    qty_idle = amount(before["quantidade"]) == 0 or (empty_slot and before["quantidade"] == "")
+    price_idle = amount(before["valor"]) == 0 or (empty_slot and before["valor"] == "")
+    old_detail = normalized(before["descricao"] or "")
+    detail_cleared = before["descricao"] == ""
+    last = None
+
+    def loaded():
+        nonlocal qty_idle, price_idle, detail_cleared, last
+        row = ui.product_snapshot()
+        code, detail = row["produto"], normalized(row["descricao"] or "")
+        qty, price = amount(row["quantidade"]), amount(row["valor"])
+        has_detail = sum(ch.isalnum() for ch in detail) >= 2
+        busy = loading_text(detail)
+        state = (code, has_detail, row["quantidade"], row["valor"], busy)
+        if log and state != last:
+            log("leitura do produto após Enter", solicitado=key, codigo_lido=code,
+                descricao_presente=has_detail, qtde_lida=row["quantidade"], valor_lido=row["valor"], carregando=busy)
+        last = state
+        if busy:
+            raise ActiveLoading("Cadastro em carregamento.")
+        if code != key:
+            return False
+        qty_idle = qty_idle or qty == 0
+        price_idle = price_idle or price == 0
+        detail_cleared = detail_cleared or row["descricao"] == ""
+        # A quantidade ou o valor que a 316 preenche após Enter também identifica
+        # o fim da consulta. Dados positivos já presentes no item anterior não bastam.
+        if qty is not None and qty > 0:
+            if qty_idle:
+                return ("Qtde preenchida pela 316", qty)
+            if price_idle and price is not None and price > 0:
+                return ("Valor carregado pela 316", price)
+        if has_detail and (detail_cleared or (old_detail and detail != old_detail) or before["produto"] == key):
+            return ("descrição carregada", key)
+        return False
+
+    ui.fill("itens", "produto", key, commit=commit)
+    try:
+        signal, _ = ui.until(loaded, f"liberação do produto {key} para preencher Qtde", stable=True)
+    except TimeoutError as exc:
+        if last:
+            code, detail, qty, price, _ = last
+            raise TimeoutError(f"{exc} Produto lido {code!r}, Qtde {qty!r}, Valor {price!r}, "
+                               f"descrição presente {detail}.") from exc
+        raise
+    if log:
+        log("item disponível para preencher Qtde", produto=key, confirmado_por=signal)
+
+
 def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER", log=None):
+    if screen == "itens" and key_field == "produto":
+        return lookup_product(ui, key, commit, log)
+
     def fields():
         if ui.modal():
             raise ModalOpen("Mensagem inesperada durante o carregamento do cadastro.")
         return ui.read(screen, key_field), ui.read(screen, detail_field).strip()
     old_key, old_detail = ui.until(fields, f"campos de {key_field} disponíveis")
-    last = ""
     cleared = not old_detail
-    last_observation = None
+    last = ""
     def loaded():
-        nonlocal cleared, last, last_observation
+        nonlocal cleared, last
         current_key, detail = fields()
         last = f"código lido {current_key!r}, descrição {detail[:60]!r}"
-        observation = current_key, bool(detail.strip()), loading_text(detail)
-        if log and observation != last_observation:
-            log("leitura do produto após Enter", solicitado=key, codigo_lido=current_key,
-                descricao_presente=observation[1], carregando=observation[2])
-            last_observation = observation
-        if observation[2]:
+        if loading_text(detail):
             cleared = True
             raise ActiveLoading("Cadastro em carregamento.")
         if sum(c.isalnum() for c in detail) < 2:
@@ -208,14 +263,9 @@ def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER", log=None
             return False
         if old_key != key and not cleared and normalized(detail) == normalized(old_detail):
             return False
-        # O texto gráfico pode variar entre capturas da mesma descrição.
-        # As duas leituras devem confirmar o mesmo código com o cadastro carregado.
-        return key if key_field == "produto" else detail
-    if key_field == "produto":
-        ui.fill(screen, key_field, key, commit=commit)
-    else:
-        ui.write(screen, key_field, key)
-        ui.key(screen, commit)
+        return detail
+    ui.write(screen, key_field, key)
+    ui.key(screen, commit)
     try:
         ui.until(loaded, f"{key_field} {key} com {detail_field} carregado", stable=True)
     except TimeoutError as exc:

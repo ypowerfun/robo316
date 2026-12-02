@@ -235,7 +235,10 @@ def workflow():
     header.setdefault("cnpj", [l+351,t,l+471,b])
     l,t,r,b = header["transportadora"]
     header.setdefault("nome_transportadora", [r+30, t+2, r+274, b-2])
-    flow["telas"]["itens"]["campos"].setdefault("grade", [8, 204, 575, 435])
+    items = flow["telas"]["itens"]["campos"]
+    _, top, right, bottom = items["quantidade"]
+    items.setdefault("valor", [right+67, top, right+149, bottom])
+    items.setdefault("grade", [8, 204, 575, 435])
     return flow
 
 
@@ -543,26 +546,13 @@ class Desktop:
         if any(s in cls for s in ("edit", "combo", "memo", "mask")):
             # WM_GETTEXT também lê controles nativos de outro processo.
             return self.native.text(child).strip()
-        if field == "produto":
+        if screen == "itens" and field in ("produto", "quantidade", "valor", "descricao"):
             l, t, r, b = box
-            image = product_edit_image(self.grab((l, t, r+6, b)), r-l)
-        else:
-            image = self.grab(box)
+            image = self.grab((l, t, r+6 if field == "produto" else r, b))
+            return self.item_field_text(image, field, r-l)
+        image = self.grab(box)
         if field in ("filial", "filial_nf"):
             return branch_code_ocr(image, self.cfg)
-        if screen == "itens" and field in ("produto", "quantidade", "descricao"):
-            # A moldura do edit no GraphOn pode ser lida como "|" antes da quantidade.
-            # Preservar a borda direita, onde os números ficam alinhados.
-            inner = image.crop((2, 2, image.width, image.height-1))
-            value = customer_field_ocr(inner, field, self.cfg)
-            if field == "quantidade":
-                try:
-                    quantity(value, allow_zero=True)
-                    return value
-                except ValueError:
-                    pass  # Tentar a leitura do recorte original.
-            elif field == "descricao" or value.isdecimal():
-                return value
         if field == "pedido":
             return order_number_ocr(image, self.cfg)
         if field == "contador":
@@ -589,6 +579,24 @@ class Desktop:
             zoom = padded.resize((padded.width*4, padded.height*4))
             return read_ocr_field(field, recognize(zoom, self.cfg, layout=7))
         return result
+
+    def item_field_text(self, image, field, width):
+        if field == "produto":
+            image = product_edit_image(image, width)
+        inner = image.crop((2, 2, image.width, image.height-1))
+        value = customer_field_ocr(inner, field, self.cfg)
+        if field == "descricao" or (field == "produto" and value.isdecimal()):
+            return value
+        if field in ("quantidade", "valor"):
+            try:
+                quantity(value, allow_zero=True)
+                return value
+            except ValueError:
+                pass
+        return read_ocr_field(field, recognize(image.resize((image.width*3, image.height*3)), self.cfg, layout=7))
+
+    def product_snapshot(self):
+        return self.form_snapshot("itens", ("produto", "descricao", "quantidade", "valor"))
 
     def grid_has_item(self, index, item):
         from grade_itens import contains_item
@@ -632,7 +640,8 @@ class Desktop:
                 handles = [self.control_at(point, h) for point in points]
             except Covered as exc:
                 self.coverage_note = f"{field}: {exc}"
-                values[field] = ""
+                # Um campo coberto não comprova que a 316 limpou o item.
+                values[field] = None if screen == "itens" else ""
                 continue
             child = handles[1]
             native = ""
@@ -641,8 +650,12 @@ class Desktop:
             if native:
                 values[field] = native
             else:
-                crop = frame.crop((l-left,t-top,r-left,b-top))
-                values[field] = customer_field_ocr(crop, field, self.cfg)
+                end = r+6 if field == "produto" else r
+                crop = frame.crop((l-left, t-top, end-left, b-top))
+                if screen == "itens":
+                    values[field] = self.item_field_text(crop, field, r-l)
+                else:
+                    values[field] = customer_field_ocr(crop, field, self.cfg)
         if self.foreground() != h or self.mapped_box(h, screen, fields[0]) != boxes[fields[0]]:
             raise Loading("O formulário mudou durante a leitura.")
         return values

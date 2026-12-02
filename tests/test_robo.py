@@ -134,6 +134,11 @@ class Simulated316:
     def header_recipient(self, expected):
         return self.fields["cliente"] == expected
 
+    def product_snapshot(self):
+        if self.modal():
+            raise AssertionError("Consulta durante diálogo aberto")
+        return {field: self.read("itens", field) for field in ("produto", "descricao", "quantidade", "valor")}
+
     def customer_snapshot(self):
         return {f: self.fields.get(f, "") for f in ("cliente","nome","endereco","cnpj")}
 
@@ -376,7 +381,7 @@ class Waiting(unittest.TestCase):
                 ids = iter(["100","200","200","200","200","200","200"])
                 names = iter(["Cadastro anterior","Cadastro anterior","Cadastro anterior","Aguarde",
                               "", "Cadastro 200", "Cadastro 200"])
-                ui.read = lambda _, f: next(ids) if f == field else next(names)
+                ui.read = lambda _, f: next(ids) if f == field else next(names) if f == detail else ""
                 ui.write, ui.key = Mock(), Mock()
                 lookup(ui, screen, field, "200", detail)
                 self.assertIsNone(next(names, None))

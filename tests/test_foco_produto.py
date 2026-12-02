@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw
 
 from cloud_desktop316 import CloudDesktop
 from graphon import Form
-from detector import Desktop, FieldInterrupted, FocusLost, Stopped, customer_field_ocr, product_edit_image, read_ocr_field
+from detector import Desktop, ModalOpen, FieldInterrupted, FocusLost, Stopped, customer_field_ocr, product_edit_image, read_ocr_field
 from input_reader import quantity_matches, settings
 from test_graphon import font
 from runner import lookup
@@ -26,7 +26,9 @@ class ConsultaDeProduto(unittest.TestCase):
         def read(screen, field):
             if field == "descricao":
                 return next(descriptions)
-            return "845613" if "ENTER" in keys else "0"
+            if field == "produto":
+                return "845613" if "ENTER" in keys else "0"
+            return ""
 
         ui.read = read
         lookup(ui, "itens", "produto", "845613", "descricao")
@@ -42,6 +44,42 @@ class ConsultaDeProduto(unittest.TestCase):
         lookup(ui, "itens", "produto", "845613", "descricao")
         self.assertEqual(ui.keys, ["ENTER"])
         self.assertEqual(list(descriptions), [])
+
+    def test_qtde_ou_valor_carregado_com_descricao_ilegivel(self):
+        for previous_qty, signal in (("0,000000", "Qtde preenchida pela 316"),
+                                     ("1,000000", "Valor carregado pela 316")):
+            with self.subTest(signal=signal):
+                before = dict(produto="0", descricao="", quantidade=previous_qty, valor="0,00")
+                pending = dict(before, produto="845613")
+                ready = dict(pending, quantidade="1,000000", valor="39,06", descricao=None)
+                ui = Simulated316()
+                ui.product_snapshot = Mock(side_effect=[
+                    before, pending, dict(ready, descricao="Aguarde"), ready, ready])
+                log = Mock()
+                lookup(ui, "itens", "produto", "845613", "descricao", log=log)
+                self.assertEqual(ui.product_snapshot.call_count, 5)
+                self.assertEqual(ui.keys, ["ENTER"])
+                log.assert_called_with("item disponível para preencher Qtde", produto="845613",
+                                       confirmado_por=signal)
+
+    def test_codigo_divergente_ou_campos_anteriores_nao_liberam_qtde(self):
+        initial = dict(produto="845612", descricao="ANTERIOR", quantidade="1", valor="39,06")
+        for current in (dict(initial, produto="845613"), dict(initial, produto="845611", quantidade="0"),
+                        dict(initial, produto="845613", descricao="", quantidade="0", valor="0")):
+            ui = Simulated316()
+            ui.product_snapshot = Mock(side_effect=[initial] + [current]*12)
+            with self.assertRaisesRegex(TimeoutError, "845613"):
+                lookup(ui, "itens", "produto", "845613", "descricao")
+            self.assertEqual(ui.keys, ["ENTER"])
+            self.assertNotIn("quantidade", ui.fields)
+
+    def test_aviso_durante_consulta_nao_libera_quantidade(self):
+        ui = Simulated316()
+        ui.product_snapshot = Mock(side_effect=[dict(produto="0", descricao="", quantidade="0", valor="0"),
+                                                ModalOpen("Produto indisponível")])
+        with self.assertRaisesRegex(ModalOpen, "indisponível"):
+            lookup(ui, "itens", "produto", "845613", "descricao")
+        self.assertFalse(ui.buttons or ui.clicks)
 
     def test_codigo_alinhado_a_direita_nao_perde_ultimo_digito(self):
         image = Image.new("L", (78, 20), 255)
