@@ -403,7 +403,8 @@ class CloudDesktop(Desktop):
             if len(points) == 1:
                 self.modal_text(dialog)
                 return points[0]
-            return False
+            raise Loading(f"Mensagem {dialog.kind} em {dialog.rect}: {len(points)} botão(ões) com o rótulo; "
+                          f"OCR: {' '.join(w for w, *_ in tokens)[:120]!r}.")
         point = self.until(locate, "botão " + "/".join(labels))
         self.click(point, dialog.hwnd)
         def closed():

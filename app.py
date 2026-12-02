@@ -11,7 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 from detector import dpi_aware
 from dock import WIDTH, connection_details, survey, position
 from input_reader import ROOT, code, load_clients, read_batch, recipient, settings
-from runner import run_batch
+from runner import VERSION, run_batch
 
 
 class Panel:
@@ -32,7 +32,7 @@ class Panel:
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.columnconfigure(0, weight=1)
         root.rowconfigure(1, weight=1)
-        top = tk.Label(root, text="Pedido automático", bg="#183c68", fg="white", anchor="w",
+        top = tk.Label(root, text=f"Pedido automático  ·  versão {VERSION}", bg="#183c68", fg="white", anchor="w",
                        font=("Segoe UI", 11, "bold"), padx=8, pady=4)
         top.grid(sticky="ew")
         self.scanner = ttk.Frame(root, padding=12)

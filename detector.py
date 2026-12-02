@@ -695,7 +695,7 @@ class Desktop:
             if found:
                 if len(found) == 1 and self.gui.IsWindowEnabled(found[0]):
                     return self.center(self.gui.GetWindowRect(found[0]))
-                return False
+                raise Loading(f"{len(found)} controle(s) nativo(s) com o rótulo, aguardando um habilitado.")
             box = self.gui.GetWindowRect(h)
             image = self.grab(box)
             scale = 2
@@ -704,9 +704,13 @@ class Desktop:
                      if normalized(r["text"]) in accepted and float(r["conf"]) >= 65]
             if not words:
                 points = painted_buttons(image, labels, self.cfg, box[:2])
-                return points[0] if len(points) == 1 else False
+                if len(points) == 1:
+                    return points[0]
+                read = [r["text"] for r in csv.DictReader(io.StringIO(tsv), delimiter="\t") if r["text"].strip()]
+                raise Loading(f"Janela {box}: {len(points)} botão(ões) desenhado(s) com o rótulo; "
+                              f"OCR da caixa: {' '.join(read)[:120]!r}.")
             if len(words) != 1:
-                return False
+                raise Loading(f"Rótulo lido {len(words)} vezes na janela {box}.")
             word = words[0]
             return (box[0] + (int(word["left"]) + int(word["width"])//2)//scale,
                     box[1] + (int(word["top"]) + int(word["height"])//2)//scale)

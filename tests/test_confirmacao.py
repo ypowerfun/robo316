@@ -28,3 +28,30 @@ class ConfirmacaoGravar(unittest.TestCase):
         for labels in (["OK", "Fechar"], ["Continuar"]):
             with self.subTest(labels=labels):
                 self.assertEqual(painted_buttons(dialog, labels, settings()), [])
+
+
+@unittest.skipUnless(OCR, "OCR indisponível")
+class BotaoNoFluxo(unittest.TestCase):
+    """Desktop.button com a confirmação real: sem controles nativos, apenas a imagem."""
+    def test_clica_no_sim_da_imagem(self):
+        from threading import Event
+        from unittest.mock import Mock
+        from detector import Desktop, workflow
+        dialog = Image.open(FIXTURES/"confirmacao_gravar.png").convert("RGB")
+        box = (471, 285, 471+dialog.width, 285+dialog.height)
+        ui = object.__new__(Desktop)
+        ui.cfg, ui.flow, ui.stop = {**settings(), "tempo_carregamento": 5}, workflow(), Event()
+        ui.waiting = lambda label: None
+        ui.gui = Mock()
+        ui.gui.GetWindowRect.return_value = box
+        ui.gui.GetForegroundWindow.side_effect = [77, 0]  # o diálogo fecha após o clique
+        ui.native = Mock()
+        ui.native.descendants.return_value = []
+        ui.foreground = lambda: 77
+        ui.grab = lambda rect: dialog
+        clicks = []
+        ui.click = lambda pos, h: clicks.append((pos, h))
+        ui.button(77, ["Sim"])
+        (x, y), h = clicks[0]
+        self.assertEqual(h, 77)
+        self.assertTrue(525 < x < 599 and 377 < y < 402, clicks)
