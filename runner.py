@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Event, Thread
 
 from detector import ActiveLoading, Desktop, FocusLost, Loading, ModalOpen, Stopped, loading_text, normalized
-from input_reader import ROOT, cnpj_digits, code, load_clients, quantity, quantity_entry, quantity_matches
+from input_reader import ROOT, cnpj_digits, code, load_clients
 
 
 def code_version():
@@ -180,79 +180,17 @@ def select_customer(ui, key):
             raise TimeoutError(f"Cliente {key} após Enter. Última leitura: {reason}.") from exc
 
 
-def lookup_product(ui, key, commit, log):
-    def amount(text):
-        try:
-            return quantity(text, allow_zero=True)
-        except ValueError:
-            return None
-
-    before = ui.until(ui.product_snapshot, "campos do item antes da consulta")
-    empty_slot = before["produto"] == "0" and before["descricao"] == ""
-    qty_idle = amount(before["quantidade"]) == 0 or (empty_slot and before["quantidade"] == "")
-    price_idle = amount(before["valor"]) == 0 or (empty_slot and before["valor"] == "")
-    old_detail = normalized(before["descricao"] or "")
-    detail_cleared = before["descricao"] == ""
-    last = None
-
-    def loaded():
-        nonlocal qty_idle, price_idle, detail_cleared, last
-        row = ui.product_snapshot()
-        code, detail = row["produto"], normalized(row["descricao"] or "")
-        qty, price = amount(row["quantidade"]), amount(row["valor"])
-        has_detail = sum(ch.isalnum() for ch in detail) >= 2
-        busy = loading_text(detail)
-        state = (code, has_detail, row["quantidade"], row["valor"], busy)
-        if log and state != last:
-            log("leitura do produto após Enter", solicitado=key, codigo_lido=code,
-                descricao_presente=has_detail, qtde_lida=row["quantidade"], valor_lido=row["valor"], carregando=busy)
-        last = state
-        if busy:
-            raise ActiveLoading("Cadastro em carregamento.")
-        if code != key:
-            return False
-        qty_idle = qty_idle or qty == 0
-        price_idle = price_idle or price == 0
-        detail_cleared = detail_cleared or row["descricao"] == ""
-        # A quantidade ou o valor que a 316 preenche após Enter também identifica
-        # o fim da consulta. Dados positivos já presentes no item anterior não bastam.
-        if qty is not None and qty > 0:
-            if qty_idle:
-                return ("Qtde preenchida pela 316", qty)
-            if price_idle and price is not None and price > 0:
-                return ("Valor carregado pela 316", price)
-        if has_detail and (detail_cleared or (old_detail and detail != old_detail) or before["produto"] == key):
-            return ("descrição carregada", key)
-        return False
-
-    ui.fill("itens", "produto", key, commit=commit)
-    try:
-        signal, _ = ui.until(loaded, f"liberação do produto {key} para preencher Qtde", stable=True)
-    except TimeoutError as exc:
-        if last:
-            code, detail, qty, price, _ = last
-            raise TimeoutError(f"{exc} Produto lido {code!r}, Qtde {qty!r}, Valor {price!r}, "
-                               f"descrição presente {detail}.") from exc
-        raise
-    if log:
-        log("item disponível para preencher Qtde", produto=key, confirmado_por=signal)
-
-
-def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER", log=None):
-    if screen == "itens" and key_field == "produto":
-        return lookup_product(ui, key, commit, log)
-
+def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER"):
     def fields():
         if ui.modal():
             raise ModalOpen("Mensagem inesperada durante o carregamento do cadastro.")
         return ui.read(screen, key_field), ui.read(screen, detail_field).strip()
     old_key, old_detail = ui.until(fields, f"campos de {key_field} disponíveis")
+    ui.write(screen, key_field, key)
     cleared = not old_detail
-    last = ""
     def loaded():
-        nonlocal cleared, last
+        nonlocal cleared
         current_key, detail = fields()
-        last = f"código lido {current_key!r}, descrição {detail[:60]!r}"
         if loading_text(detail):
             cleared = True
             raise ActiveLoading("Cadastro em carregamento.")
@@ -264,12 +202,8 @@ def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER", log=None
         if old_key != key and not cleared and normalized(detail) == normalized(old_detail):
             return False
         return detail
-    ui.write(screen, key_field, key)
     ui.key(screen, commit)
-    try:
-        ui.until(loaded, f"{key_field} {key} com {detail_field} carregado", stable=True)
-    except TimeoutError as exc:
-        raise TimeoutError(f"{exc} Última leitura: {last}.") from exc
+    ui.until(loaded, f"{key_field} {key} com {detail_field} carregado", stable=True)
 
 
 def await_inclusion(ui, index, on_shortage, *, item=None, order_number=None, log=None):
@@ -400,7 +334,6 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
     flow = ui.flow
     tabs, dialogs = flow["abas"], flow["dialogos"]
     header = "cabecalho"
-    ui.order_number = ui.order_tab = None
     log("selecionando cliente")
     ui.wait_main("selecao")
     select_customer(ui, order.recipient)
@@ -416,13 +349,9 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
         log(f"conferindo {field}", solicitado=value)
         ui.wait_input(header, field)
         if ui.sample(lambda: ui.read(header, field), f"leitura de {field}") != value:
-            if field in ("filial", "filial_nf"):
-                ui.write(header, field, value, commit_tab=True)
-            else:
-                ui.write(header, field, value, combo=True)
-                ui.key(header, "TAB")
-                ui.until(lambda: ui.read(header, field) == value, f"{field} atualizado", stable=True)
-        log(f"{field} confirmado", valor=value)
+            ui.write(header, field, value, combo=field == "tipo_venda")
+            ui.key(header, "TAB")
+            ui.until(lambda: ui.read(header, field) == value, f"{field} atualizado", stable=True)
     ui.freight_anchor = None
     with ui.follow_window("pedido"):
         select_freight(ui, dialogs["frete"], log)
@@ -434,26 +363,17 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
                             ("tipo_venda", cfg["tipo_venda"]), ("transportadora", cfg["transportadora"])]:
         ui.until(lambda: ui.read(header, field) == expected, f"{field} = {expected}")
     expected = header_order_number(ui, log)
-    ui.order_number = expected
     log("abrindo Itens", atalho=tabs["itens"])
     ui.key(header, tabs["itens"])
     ui.until(lambda: ui.tab_ready("itens") and ui.read("itens", "contador") == "0",
              "aba Itens aberta com grade vazia", stable=True)
-    ui.order_tab = "itens"
     for index, item in enumerate(order.items, 1):
         detail = {"indice": index, "produto": item.product, "quantidade": str(item.qty), "linha": item.line}
         try:
             log("incluindo item", **detail)
-            lookup(ui, "itens", "produto", item.product, "descricao", log=log)
-            log("produto carregado", **detail)
-            # Conferir ainda no editor: após sair dele a máscara de seis casas
-            # pode ocultar parte da quantidade em campos estreitos do GraphOn.
-            ui.write("itens", "quantidade", quantity_entry(item.qty), numeric=True)
-            log("quantidade conferida", **detail)
-            def item_ready():
-                return (ui.read("itens", "produto") == item.product
-                        and quantity_matches(ui.read("itens", "quantidade"), item.qty))
-            ui.click_field("itens", "incluir", verify=item_ready)
+            lookup(ui, "itens", "produto", item.product, "descricao")
+            ui.write("itens", "quantidade", format(item.qty, "f").replace(".", ","), numeric=True)
+            ui.click_field("itens", "incluir")
             with ui.follow_window("pedido"):
                 ui.awaiting_stock = True
                 try:
@@ -467,10 +387,8 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
             raise
     if order.observation:
         log("abrindo Total", atalho=tabs["total"])
-        ui.order_tab = None
         ui.key("itens", tabs["total"])
         ui.until(lambda: ui.tab_ready("total"), "aba Total aberta", stable=True)
-        ui.order_tab = "total"
         ui.write("total", "obs2", order.observation)
         screen = "total"
     else:
@@ -481,7 +399,6 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
     history.pending(order, expected)
     log("iniciando gravação", numero_em_tela=expected)
     ui.key(screen, tabs["gravar"])
-    ui.order_number = None  # A partir do F2, a confirmação usa o número do recibo.
     ui.confirm(dialogs["gravar"], "Sim")
     log("confirmação da gravação atendida", numero_em_tela=expected)
     receipt, number = ui.receipt(expected, allow_blocks=True)

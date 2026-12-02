@@ -62,15 +62,13 @@ class Inputs(unittest.TestCase):
                 read_batch([path])
 
     def test_quantidades_equivalentes_e_fracoes_ate_a_grade(self):
-        from input_reader import pdf_order, quantity, quantity_entry, quantity_matches
+        from input_reader import pdf_order, quantity
         for raw, typed in [("200", "200"), ("200,00", "200"), ("200.00", "200"),
                            ("200,000000", "200"), ("1.250,50", "1250,5"),
                            ("1,250.50", "1250,5"), ("2,750000", "2,75"), (1e-6, "0,000001")]:
             with self.subTest(raw=raw):
                 amount = quantity(raw)
-                self.assertEqual(quantity_entry(amount), typed)
-                self.assertTrue(quantity_matches(typed, amount))
-                self.assertTrue(quantity_matches(format(amount, ".6f").replace(".", ","), amount))
+                self.assertEqual(amount, Decimal(typed.replace(",", ".")))
 
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "distribuicao.csv"
@@ -86,7 +84,8 @@ class Inputs(unittest.TestCase):
             ui.click_field = collect
             with sqlite3.connect(":memory:") as db:
                 process_order(ui, order, "12", "12", settings(), History(db), {"criados": []}, Mock())
-            self.assertEqual(amounts, ["200", "200", "2,75"])
+            self.assertEqual([Decimal(text.replace(",", ".")) for text in amounts],
+                             [Decimal(200), Decimal(200), Decimal("2.75")])
             self.assertEqual(ui.keys[-1], "F9")
             file.write_text('FILIAL,PRODUT,QTD\n58,101,"2,75"')
             self.assertEqual(read_batch([file])[0].items[0].qty, Decimal("2.75"))
@@ -133,11 +132,6 @@ class Simulated316:
     customer_tax_ids = {}
     def header_recipient(self, expected):
         return self.fields["cliente"] == expected
-
-    def product_snapshot(self):
-        if self.modal():
-            raise AssertionError("Consulta durante diálogo aberto")
-        return {field: self.read("itens", field) for field in ("produto", "descricao", "quantidade", "valor")}
 
     def customer_snapshot(self):
         return {f: self.fields.get(f, "") for f in ("cliente","nome","endereco","cnpj")}
@@ -186,11 +180,6 @@ class Simulated316:
         return True
     def third_selected(self): return self.third
     def read(self, screen, field): return self.fields.get(field, "")
-    def fill(self, screen, field, value, *, commit=None):
-        self.write(screen, field, value)
-        if commit:
-            self.key(screen, commit)
-
     def write(self, screen, field, value, **options): self.fields[field] = value
     def modal(self): return self.dialog
 
@@ -205,9 +194,7 @@ class Simulated316:
             self.fields["nome_transportadora"] = "Transportadora cadastrada"
         if key == "F2": self.dialog = self.flow["dialogos"]["gravar"]
 
-    def click_field(self, screen, field, *, verify=None):
-        if verify:
-            self.until(verify, "produto e quantidade antes da inclusão")
+    def click_field(self, screen, field):
         self.clicks.append(field)
         if field == "terceiro":
             self.dialog = self.flow["dialogos"]["frete"]
@@ -291,7 +278,7 @@ class Execution(unittest.TestCase):
             def write(self, screen, field, value, **options):
                 self.actions.append(("write",field,value))
                 super().write(screen,field,value,**options)
-            def click_field(self, screen, field, *, verify=None):
+            def click_field(self, screen, field):
                 self.actions.append(("click",field))
                 if field == "terceiro":
                     self.clicks.append(field)
@@ -299,7 +286,7 @@ class Execution(unittest.TestCase):
                 elif field == "transportadora" and self.third:
                     self.dialog = self.flow["dialogos"]["frete"]
                 else:
-                    super().click_field(screen,field, verify=verify)
+                    super().click_field(screen,field)
             def button(self, h, labels):
                 self.actions.append(("button",labels[0]))
                 super().button(h,labels)
@@ -381,7 +368,7 @@ class Waiting(unittest.TestCase):
                 ids = iter(["100","200","200","200","200","200","200"])
                 names = iter(["Cadastro anterior","Cadastro anterior","Cadastro anterior","Aguarde",
                               "", "Cadastro 200", "Cadastro 200"])
-                ui.read = lambda _, f: next(ids) if f == field else next(names) if f == detail else ""
+                ui.read = lambda _, f: next(ids) if f == field else next(names)
                 ui.write, ui.key = Mock(), Mock()
                 lookup(ui, screen, field, "200", detail)
                 self.assertIsNone(next(names, None))

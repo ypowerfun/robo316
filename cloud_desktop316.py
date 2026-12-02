@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from detector import ActiveLoading, Covered, Desktop, FocusLost, Loading, ModalOpen, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
+from detector import ActiveLoading, Covered, Desktop, Loading, ModalOpen, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
 from graphon import cloud_form, fits, grab, screen_name, words
 from ocr import recognize
 
@@ -328,17 +328,15 @@ class CloudDesktop(Desktop):
         rect = gui.GetWindowRect(hit)
         return max(abs(a-b) for a,b in zip(rect,self.form.rect)) <= 2
 
-    def active_window(self):
+    def foreground(self):
         self.check()
         root = self.gui.GetForegroundWindow()
         if not root:
-            return self.checked_foreground(root)
+            raise Loading("Aguardando a próxima janela da 316.")
         pid = self.process.GetWindowThreadProcessId(root)[1]
-        if self.panel_in_front(root):
+        if self.expected_screen and self.panel_in_front(root):
             # O painel pode voltar à frente quando a janela publicada é substituída.
             self.restore_from_panel()
-            if not self.expected_screen:
-                raise FocusLost("O painel recebeu o foco.")
             raise Loading("Aguardando a ativação da rotina 316.")
         if pid != self.pid and self.expected_screen and self.same_connection(pid):
             form = self.current_form(root)
@@ -364,14 +362,6 @@ class CloudDesktop(Desktop):
         if time.monotonic() < self.next_scan:
             return
         self.next_scan = time.monotonic() + 0.65
-        if self.expected_screen is None:
-            # Entre os itens, o HWND já foi vinculado ao pedido. A sondagem global
-            # pode eleger outro representante (pai ou filho) da mesma janela.
-            h = self.form.hwnd
-            if (self.gui.IsWindow(h) and self.gui.IsWindowVisible(h) and self.gui.IsWindowEnabled(h)
-                    and self.process.GetWindowThreadProcessId(h)[1] == self.form.pid):
-                self.activate_from_panel(h)
-            return
         forms = survey(self.flow, self.cfg)[2]
         screen = self.expected_screen if self.switch_sent else self.form.screen
         candidates = [f for f in forms if f.cloud and f.screen == screen and self.same_connection(f.pid)
@@ -383,10 +373,7 @@ class CloudDesktop(Desktop):
                           and self.target_allowed(f) and self.gui.IsWindowEnabled(f.hwnd)]
         if len(candidates) != 1:
             return
-        self.activate_from_panel(candidates[0].hwnd)
-
-    def activate_from_panel(self, hwnd):
-        root = self.gui.GetAncestor(hwnd, 2)
+        root = self.gui.GetAncestor(candidates[0].hwnd, 2)
         if self.gui.IsWindowEnabled(root) and not self.gui.IsIconic(root):
             # Confirmar que ninguém mudou para outro aplicativo durante a sondagem.
             active = self.gui.GetForegroundWindow()
@@ -450,11 +437,9 @@ class CloudDesktop(Desktop):
         if not self.gui.IsWindowEnabled(h):
             raise Loading("Formulário temporariamente desabilitado.")
         if not self.title_is(h, screen):
-            dialog = self.modal()
-            if dialog is None:
+            if self.modal() is None:
                 raise Loading("A sessão ainda está mudando de tela.")
-            detail = " ".join(dialog.message.split())[:200]
-            raise ModalOpen(f"Mensagem sobre a tela {screen} no AppController ({dialog.kind}): {detail}")
+            raise ModalOpen(f"Mensagem sobre a tela {screen} no AppController.")
         if not self.gui.IsWindowEnabled(self.hwnd):
             raise Loading("A venda aguarda o fechamento de uma mensagem.")
         return self.hwnd

@@ -1,7 +1,8 @@
 """Conferência de uma linha visível da grade de produtos da rotina 316."""
-from PIL import Image, ImageOps
+import re
+from decimal import Decimal
 
-from input_reader import quantity_matches
+from PIL import Image, ImageOps
 from ocr import recognize
 
 
@@ -56,6 +57,6 @@ def contains_item(image, index, product, quantity, cfg):
         if cell(code, desc, top, bottom) != product:
             continue
         value = cell(qty, price, top, bottom)
-        if quantity_matches(value, quantity):
+        if re.fullmatch(r"[0-9]+(?:,[0-9]+)?", value) and Decimal(value.replace(",", ".")) == quantity:
             return True
     return False

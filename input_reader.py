@@ -57,22 +57,6 @@ def quantity(value, *, allow_zero=False):
     return Decimal(value)
 
 
-def quantity_entry(value):
-    """Texto para o edit brasileiro da 316, sem zeros decimais desnecessários."""
-    whole, _, decimals = format(value, "f").partition(".")
-    decimals = decimals.rstrip("0")
-    return whole + "," + decimals if decimals else whole
-
-
-def quantity_matches(text, expected):
-    try:
-        if isinstance(expected, str):
-            expected = quantity(expected, allow_zero=True)
-        return quantity(text, allow_zero=True) == expected
-    except ValueError:
-        return False
-
-
 def shortcut(value):
     key = string(value).upper()
     if not re.fullmatch(r"F(?:[1-9]|1[0-2])|ENTER", key):

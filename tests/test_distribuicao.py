@@ -55,3 +55,52 @@ class Distribuicao(unittest.TestCase):
                 file.write_text(f"FL SAIDA;COD;{header}\n{row}\n", encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, error):
                     read_batch([file], self.cfg)
+
+    def test_matriz_e_listagem_executam_a_mesma_sequencia(self):
+        import sqlite3
+        from unittest.mock import Mock
+        from runner import History, process_order
+        from test_robo import Simulated316
+
+        class Routine(Simulated316):
+            def __init__(self):
+                super().__init__()
+                self.rows = []
+
+            def click_field(self, screen, field):
+                if field == "incluir":
+                    self.rows.append((self.fields["produto"], self.fields["quantidade"]))
+                super().click_field(screen, field)
+
+        def execute(order):
+            ui = Routine()
+            with sqlite3.connect(":memory:") as db:
+                report = {"criados": []}
+                process_order(ui, order, order.shipping_branch, order.shipping_branch,
+                              self.cfg, History(db), report, Mock())
+            self.assertEqual(report["criados"], ["71000319"])
+            self.assertEqual(ui.fields["filial"], "12")
+            self.assertEqual(ui.fields["filial_nf"], "12")
+            self.assertEqual(ui.rows, [("101", "200"), ("102", "2,75")])
+            self.assertEqual(ui.keys[-1], "F9")
+            return ui.keys, ui.clicks, ui.buttons
+
+        classic = self.root / "itens.csv"
+        classic.write_text("FILIAL;PRODUT;QTD\n58;101;200\n58;102;2,75", encoding="utf-8")
+        order, = read_batch([classic], self.cfg)
+        expected = execute(order.with_branches("58", "12", {"58": "90001"}))
+
+        csv_path = self.root / "divisao.csv"
+        csv_path.write_text("FL SAIDA;COD;58;1A\n12;101;200;\n12;102;2,75;10", encoding="utf-8")
+        excel = self.root / "divisao.xlsx"
+        book = Workbook()
+        for row in [("FL SAIDA", "COD", 58, "1A"), (12, 101, 200, None), (12, 102, 2.75, 10)]:
+            book.active.append(row)
+        book.save(excel)
+        book.close()
+        for source in (csv_path, excel):
+            with self.subTest(source=source.suffix):
+                first, second = read_batch([source], self.cfg)
+                self.assertEqual((first.recipient, second.recipient), ("90001", "90003"))
+                self.assertEqual([(i.product, i.qty) for i in second.items], [("102", 10)])
+                self.assertEqual(execute(first), expected)
