@@ -39,7 +39,7 @@ def dialog_kind(message, rules):
     return "carregando" if loading_text(message) else ""
 
 
-def painted_confirmation(image, origin, hwnd, phrases, cfg):
+def painted_confirmation(image, origin, hwnd, phrases, cfg, *, stock=()):
     """Confere a pergunta e o rótulo dentro dos botões desenhados pelo WinThor."""
     from PIL import Image
     gray = image.convert("L")
@@ -62,6 +62,17 @@ def painted_confirmation(image, origin, hwnd, phrases, cfg):
             mid = (left + end) // 2
             if line((mid-18, y-18, mid+18, y-4)) != "SIM":
                 continue
+            if stock:
+                # O aviso de estoque é mais alto que as perguntas de frete e gravação.
+                # Reconstituir seu retângulo a partir do par de botões identificado.
+                scale = (end-left)/75
+                x0, y0 = round(mid-81*scale), round(y-160*scale)
+                box = (x0, y0, x0+round(245*scale), y0+round(187*scale))
+                if stock_confirmation(gray.crop(box), stock, cfg):
+                    return Dialog(hwnd, tuple(v+origin[i%2] for i,v in enumerate(box)),
+                                  "estoque", " ".join(stock), (origin[0]+mid, origin[1]+y-12))
+                if not expected:
+                    continue
             prompt = line((left+3, y-79, right+39, y-52))
             prompt = prompt.replace(" ", "").rstrip("?").replace("ALTERAR0TIPO", "ALTERAROTIPO")
             prompt = prompt.replace("GRAVAR0PEDIDO", "GRAVAROPEDIDO")
@@ -71,6 +82,19 @@ def painted_confirmation(image, origin, hwnd, phrases, cfg):
                 rect = (x0+left, y0+y-79, x0+right+36, y0+y+1)
                 return Dialog(hwnd, rect, kind, phrase, (x0+mid, y0+y-12))
     return None
+
+
+def stock_confirmation(image, phrases, cfg):
+    from PIL import Image
+    gray = image.convert("L").resize((245, 187), Image.Resampling.BILINEAR)
+    def read(box):
+        crop = gray.crop(box)
+        text = recognize(crop.resize((crop.width*4, crop.height*4), Image.Resampling.LANCZOS), cfg, layout=7)
+        return re.sub(r"[^A-Z0-9]", "", normalized(text))
+    for box, phrase in zip(((57, 37, 242, 58), (57, 98, 243, 120)), phrases):
+        if read(box) != re.sub(r"[^A-Z0-9]", "", normalized(phrase)):
+            return False
+    return read((61, 137, 100, 156)) == "SIM" and read((141, 137, 181, 156)) in {"NAO", "NEO"}
 
 
 def painted_receipt(image, origin, hwnd, cfg):
@@ -429,7 +453,7 @@ class CloudDesktop(Desktop):
     def matches_process(self, hwnd):
         if super().matches_process(hwnd):
             return True
-        if not getattr(self, "reading_receipt", False):
+        if not (getattr(self, "reading_receipt", False) or getattr(self, "awaiting_stock", False)):
             return False
         pid = self.process.GetWindowThreadProcessId(hwnd)[1]
         if not self.same_connection(pid):
@@ -441,7 +465,54 @@ class CloudDesktop(Desktop):
             owner = self.gui.GetWindow(owner, 4)
         return False
 
+    def stock_popup(self):
+        """Reconhece o aviso compacto mesmo quando a venda continua com o foco."""
+        gui = self.gui
+        sale = gui.GetAncestor(self.hwnd, 2)
+        active = gui.GetForegroundWindow()
+        matches = []
+        for hwnd in self.published_windows():
+            if hwnd == self.hwnd:
+                continue
+            left, top, right, bottom = box = gui.GetWindowRect(hwnd)
+            width, height = right-left, bottom-top
+            if not (173 <= width <= 500 and 1.23 <= width/max(1,height) <= 1.40):
+                continue
+            if active not in (sale, gui.GetAncestor(hwnd, 2)):
+                continue
+            owner = gui.GetWindow(hwnd, 4)
+            if owner and owner != self.hwnd and gui.GetAncestor(owner, 2) != sale:
+                continue
+            l,t,r,b = self.form.rect
+            if not owner and not gui.IsChild(self.hwnd, hwnd) and not (
+                    self.process.GetWindowThreadProcessId(hwnd)[1] == self.pid
+                    and l <= (left+right)//2 < r and t <= (top+bottom)//2 < b):
+                continue
+            point = (left+round(width*81/245), top+round(height*148/187))
+            def visible_at(x, y):
+                hit = gui.WindowFromPoint((x, y))
+                return hit == hwnd or bool(hit and gui.IsChild(hwnd, hit))
+            if not (visible_at(*point) and visible_at(left+width//2, top+height//3)):
+                continue
+            image = grab(box)
+            signature = (hwnd, box, hash(image.tobytes()))
+            cache = getattr(self, "stock_cache", None)
+            if not cache or cache[0] != signature:
+                rules = self.flow["dialogos"]["estoque"]
+                matched = stock_confirmation(image, rules, self.cfg)
+                dialog = Dialog(hwnd, box, "estoque", " ".join(rules), point) if matched else None
+                self.stock_cache = signature, dialog
+            if self.stock_cache[1]:
+                matches.append(self.stock_cache[1])
+        if len(matches) > 1:
+            raise Loading("Aguardando uma única confirmação de estoque da venda.")
+        return matches[0] if matches else None
+
     def modal(self):
+        if getattr(self, "awaiting_stock", False):
+            stock = self.stock_popup()
+            if stock:
+                return stock
         h = self.foreground()
         separate = h != self.hwnd
         if separate:
@@ -460,7 +531,8 @@ class CloudDesktop(Desktop):
         awaiting_save = getattr(self, "awaiting_save", False)
         caption = self.gui.GetWindowText(h) if separate else ""
         reading_receipt = getattr(self, "reading_receipt", False)
-        stamp = (h, bounds, hash(image.tobytes()), awaiting_save, caption, reading_receipt)
+        awaiting_stock = getattr(self, "awaiting_stock", False)
+        stamp = (h, bounds, hash(image.tobytes()), awaiting_save, caption, reading_receipt, awaiting_stock)
         if self.dialog_cache and self.dialog_cache[0] == stamp:
             dialog = self.dialog_cache[1]
             if dialog and dialog.kind == "carregando":
@@ -478,6 +550,11 @@ class CloudDesktop(Desktop):
             # O OCR de página pode fundir palavras, trocar o artigo por zero e
             # omitir o Sim dentro do retângulo pontilhado de foco do GraphOn.
             hint = normalized(text)
+            if awaiting_stock and any(token in hint for token in ("ESTOQUE", "INSUFICIENT", "ASSIM MESMO", "QTDE PEDIDA")):
+                located = painted_confirmation(image, bounds[:2], h, {}, self.cfg, stock=rules["estoque"])
+                if located:
+                    self.dialog_cache = (stamp, located)
+                    return located
             if reading_receipt and kind not in ("bloqueios", "carregando"):
                 located = painted_receipt(image, bounds[:2], h, self.cfg)
                 if located:
@@ -507,8 +584,8 @@ class CloudDesktop(Desktop):
     def modal_text(self, dialog, use_ocr=False):
         current = self.modal()
         if not current or (current.hwnd,current.kind,current.rect) != (dialog.hwnd,dialog.kind,dialog.rect):
-            if dialog.kind == "recibo":
-                raise Loading("Aguardando a atualização da janela do recibo.")
+            if dialog.kind in ("recibo", "estoque"):
+                raise Loading("Aguardando a atualização do diálogo.")
             raise RuntimeError("O diálogo remoto mudou.")
         return current.message
 
@@ -566,8 +643,7 @@ class CloudDesktop(Desktop):
         self.click(point, hwnd)
         return True
 
-    def published_receipt(self, number):
-        """Procura a janela publicada mesmo quando a venda continua em foco."""
+    def published_windows(self):
         gui = self.gui
         handles = []
         def collect(hwnd, _):
@@ -576,12 +652,16 @@ class CloudDesktop(Desktop):
         gui.EnumWindows(collect, None)
         if gui.IsWindow(self.hwnd):
             gui.EnumChildWindows(gui.GetAncestor(self.hwnd, 2), collect, None)
+        return [hwnd for hwnd in dict.fromkeys(handles)
+                if gui.IsWindowVisible(hwnd) and gui.IsWindowEnabled(hwnd)
+                and gui.GetClassName(hwnd) == "DisplayClientWindowClass"
+                and self.same_connection(self.process.GetWindowThreadProcessId(hwnd)[1])]
+
+    def published_receipt(self, number):
+        """Procura a janela publicada mesmo quando a venda continua em foco."""
+        gui = self.gui
         matches = []
-        for hwnd in handles:
-            if (not gui.IsWindowVisible(hwnd) or not gui.IsWindowEnabled(hwnd)
-                    or gui.GetClassName(hwnd) != "DisplayClientWindowClass"
-                    or not self.same_connection(self.process.GetWindowThreadProcessId(hwnd)[1])):
-                continue
+        for hwnd in self.published_windows():
             left, top, right, bottom = box = gui.GetWindowRect(hwnd)
             if not (230 <= right-left <= 510 and 108 <= bottom-top <= 250):
                 continue
@@ -707,7 +787,7 @@ class CloudDesktop(Desktop):
                 return False
             if not current or (current.hwnd, current.kind) != (target_hwnd, dialog.kind):
                 raise RuntimeError("O diálogo remoto mudou.")
-            if not targeted_yes and dialog.kind != "recibo" and current.rect != dialog.rect:
+            if not targeted_yes and dialog.kind not in ("recibo", "estoque") and current.rect != dialog.rect:
                 raise RuntimeError("O diálogo remoto mudou.")
             if current.yes_point and accepted == {"SIM"}:
                 return current.yes_point
@@ -798,6 +878,30 @@ class CloudDesktop(Desktop):
                     raise
             self.until(observe, label, stable=True)
             self.reading_receipt = False
+            return
+        if dialog.kind == "estoque" and accepted == {"SIM"}:
+            def confirm_stock():
+                nonlocal target_hwnd
+                current = self.modal()
+                if not current or current.kind != "estoque":
+                    return False
+                target_hwnd = current.hwnd
+                point = current.yes_point
+                if not point:
+                    if current.hwnd == self.hwnd:
+                        return False
+                    point = locate(current)
+                if not point:
+                    return False
+                def verify():
+                    self.check()
+                    if self.modal() != current:
+                        raise Loading("Aguardando o mesmo aviso de estoque e o botão Sim.")
+                    self.control_at(point, current.hwnd)
+                verify()
+                self.native.click_settled(point, verify, self.pause)
+                return True
+            self.until(confirm_stock, label)
             return
         point = self.until(lambda: locate(self.modal()), label)
         self.click(point, target_hwnd)

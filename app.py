@@ -11,7 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from detector import dpi_aware
 from dock import WIDTH, connection_details, survey, position
-from input_reader import ROOT, code, load_clients, read_batch, recipient, settings
+from input_reader import ROOT, load_clients, read_batch, settings
 from runner import VERSION, run_batch
 
 
@@ -24,7 +24,6 @@ class Panel:
         self.running = self.reading = False
         self.closing = False
         self.last_form = self.last_box = None
-        self.auto_branch = ""
         self.queue_progress = ""
         self.events = queue.Queue()
         self.stop = threading.Event()
@@ -57,16 +56,8 @@ class Panel:
         self.add.pack(side="left")
         self.clear = ttk.Button(files, text="Limpar", command=self.reset)
         self.clear.pack(side="left", padx=4)
-        ttk.Label(body, text="Filial que recebe").grid(row=3, sticky="w", pady=(5, 0))
-        self.dest = tk.StringVar()
-        self.dest_field = ttk.Entry(body, textvariable=self.dest)
-        self.dest_field.grid(row=4, sticky="ew")
-        self.customer = tk.StringVar()
-        ttk.Label(body, textvariable=self.customer, wraplength=295).grid(row=5, sticky="w")
-        ttk.Label(body, text="Filial de saída (Filial e Filial NF)").grid(row=6, sticky="w", pady=(3, 0))
-        self.origin = tk.StringVar()
-        self.origin_field = ttk.Entry(body, textvariable=self.origin)
-        self.origin_field.grid(row=7, sticky="ew")
+        self.routes_button = ttk.Button(body, text="Configurar filiais por pedido…", command=self.edit_routes)
+        self.routes_button.grid(row=3, sticky="ew", pady=(5, 0))
         ttk.Label(body, text="Fila de pedidos · ordem de execução").grid(row=8, sticky="w", pady=(6, 0))
         box = ttk.Frame(body)
         box.grid(row=9, sticky="nsew")
@@ -87,8 +78,6 @@ class Panel:
         self.pending_button.grid(row=3, sticky="ew", padx=6, pady=(0, 3))
         self.created_button = ttk.Button(root, text="Pedidos criados…", command=self.show_created)
         self.created_button.grid(row=4, sticky="ew", padx=6, pady=(0, 3))
-        self.dest.trace_add("write", lambda *_: self.refresh())
-        self.origin.trace_add("write", lambda *_: self.refresh())
         self.refresh()
         root.after(100, self.poll)
         root.after(200, self.dock)
@@ -212,30 +201,76 @@ class Panel:
         self.preview.insert("1.0", text)
         self.preview.configure(state="disabled")
 
+    def edit_routes(self):
+        if not self.orders or self.running or self.reading:
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Configurar filiais por pedido")
+        win.transient(self.root)
+        win.grab_set()
+        frame = ttk.Frame(win, padding=8)
+        frame.pack(fill="both", expand=True)
+        canvas = tk.Canvas(frame, highlightthickness=0)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        canvas.pack(fill="both", expand=True)
+        grid = ttk.Frame(canvas)
+        canvas.create_window(0, 0, anchor="nw", window=grid)
+        for col, name in enumerate(("Pedido / arquivo", "Filial que recebe", "Cliente 316", "Saída / NF")):
+            ttk.Label(grid, text=name).grid(row=0, column=col, padx=5, sticky="w")
+        fields = []
+        for index, order in enumerate(self.orders, 1):
+            label = f"{index}. {Path(order.source).name} · {order.reference or ('filial ' + order.branch)}"
+            ttk.Label(grid, text=label, wraplength=250).grid(row=index, column=0, sticky="w", padx=5)
+            receiving = tk.StringVar(win, order.receiving_branch or order.branch)
+            shipping = tk.StringVar(win, order.shipping_branch)
+            customer = tk.StringVar(win, order.recipient)
+            receiving.trace_add("write", lambda *_, r=receiving, c=customer:
+                                c.set(self.clients.get(r.get().strip().upper(), "Sem cadastro")))
+            ttk.Entry(grid, textvariable=receiving, width=12).grid(row=index, column=1, padx=5, pady=2)
+            ttk.Label(grid, textvariable=customer, width=13).grid(row=index, column=2, sticky="w", padx=5)
+            ttk.Entry(grid, textvariable=shipping, width=12).grid(row=index, column=3, padx=5)
+            fields.append((receiving, shipping, customer))
+        grid.update_idletasks()
+        canvas.configure(width=grid.winfo_reqwidth(), height=min(320, grid.winfo_reqheight()),
+                         scrollregion=canvas.bbox("all"))
+
+        def save():
+            configured = []
+            for index, (order, (receiving, shipping, _)) in enumerate(zip(self.orders, fields), 1):
+                try:
+                    configured.append(order.with_branches(receiving.get(), shipping.get(), self.clients))
+                except ValueError as exc:
+                    messagebox.showerror("Filiais do pedido", f"Pedido {index} · {Path(order.source).name}\n{exc}",
+                                         parent=win)
+                    return
+            self.orders = configured
+            self.status.set("Filiais salvas. Confira a fila antes de iniciar.")
+            win.destroy()
+            self.refresh()
+
+        actions = ttk.Frame(win, padding=(8, 0, 8, 8))
+        actions.pack(fill="x")
+        ttk.Button(actions, text="Salvar", command=save).pack(side="right")
+        ttk.Button(actions, text="Cancelar", command=win.destroy).pack(side="right", padx=5)
+
     def refresh(self):
-        branch = self.dest.get().strip().upper()
-        client = self.clients.get(branch)
-        self.customer.set(f"Cliente 316: {client}" if client else
-                          ("Filial ausente na base" if branch else "Em branco, usa a filial de cada pedido."))
-        origin = self.origin.get().strip().upper()
-        try:
-            code(origin, branch=True)
-            ready = bool(self.orders) and (not branch or bool(client))
-        except ValueError:
-            ready = False
+        ready = bool(self.orders) and all(o.shipping_branch for o in self.orders)
         self.start.configure(state="normal" if ready and not self.running and not self.reading else "disabled")
         self.halt.configure(state="normal" if self.running else "disabled")
         state = "disabled" if self.running or self.reading else "normal"
         self.inspect_button.configure(state=state)
         self.pending_button.configure(state=state)
         self.created_button.configure(state=state)
-        for w in (self.add, self.clear, self.dest_field, self.origin_field):
+        self.routes_button.configure(state=state if self.orders else "disabled")
+        for w in (self.add, self.clear):
             w.configure(state=state)
         entries = []
         for index, o in enumerate(self.orders, 1):
             lines = [f"{index}/{len(self.orders)}  ·  {Path(o.source).name}  ·  {o.method}", f"Pedido de origem: {o.reference or 'planilha'}",
-                     f"Filial do arquivo: {o.branch}  →  recebe: {branch or o.branch}",
-                     f"Cliente 316: {(client or '?') if branch else o.recipient}  ·  Saída / NF: {origin or '—'}",
+                     f"Filial do arquivo: {o.branch}  →  recebe: {o.receiving_branch or o.branch}",
+                     f"Cliente 316: {o.recipient}  ·  Saída / NF: {o.shipping_branch or 'a configurar'}",
                      f"{len(o.items)} itens  ·  Início: {o.start}"]
             lines.extend(f"{i.product}   ×   {i.qty:f}" for i in o.items)
             if o.observation:
@@ -267,8 +302,6 @@ class Panel:
 
     def reset(self):
         self.orders, self.paths = [], []
-        self.auto_branch = ""
-        self.dest.set("")
         self.status.set("Selecione os arquivos do lote.")
         self.refresh()
 
@@ -277,9 +310,10 @@ class Panel:
         if bound is None or bound.screen != "selecao":
             self.status.set("Aguarde o painel se fixar na tela Selecionar Cliente.")
             return
-        branch = self.dest.get().strip().upper()
-        output = code(self.origin.get().strip(), branch=True)
-        orders = [replace(o, recipient=recipient(branch, self.clients), receiving_branch=branch) if branch else o for o in self.orders]
+        orders = list(self.orders)
+        if not orders or any(not o.shipping_branch for o in orders):
+            self.status.set("Configure as filiais de cada pedido.")
+            return
         self.running = True
         self.queue_progress = ""
         self.root.attributes("-topmost", False)
@@ -288,7 +322,7 @@ class Panel:
         self.refresh()
         def work():
             try:
-                report = run_batch(orders, output, output, self.cfg, self.stop,
+                report = run_batch(orders, "", "", self.cfg, self.stop,
                                    lambda r: self.events.put(("log", r)), bound=bound)
                 self.events.put(("finished", report))
             except Exception as exc:
@@ -327,14 +361,17 @@ class Panel:
                 self.reading = False
                 messagebox.showinfo("Verificação dos controles", data, parent=self.root)
             elif kind == "read":
-                self.paths, self.orders = data
+                previous = {o.identity(): o for o in self.orders if o.shipping_branch}
+                self.paths, orders = data
+                self.orders = []
+                for order in orders:
+                    old = previous.get(order.identity())
+                    if old:
+                        order = replace(order, receiving_branch=old.receiving_branch, recipient=old.recipient,
+                                        shipping_branch=old.shipping_branch)
+                    self.orders.append(order)
                 self.reading = False
-                branches = {o.branch for o in self.orders}
-                suggestion = branches.pop() if len(branches) == 1 else ""
-                if not self.dest.get().strip() or self.dest.get().strip() == self.auto_branch:
-                    self.dest.set(suggestion)
-                self.auto_branch = suggestion
-                self.status.set(f"{len(self.paths)} arquivo(s), {len(self.orders)} pedido(s) na fila.")
+                self.status.set(f"{len(self.orders)} pedido(s) na fila. Confira as filiais de cada pedido.")
             elif kind == "read_error":
                 self.reading = False
                 self.status.set(f"Falha ao adicionar. {len(self.orders)} pedido(s) na fila.")

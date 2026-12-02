@@ -374,8 +374,13 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
             lookup(ui, "itens", "produto", item.product, "descricao")
             ui.write("itens", "quantidade", format(item.qty, "f").replace(".", ","), numeric=True)
             ui.click_field("itens", "incluir")
-            source = await_inclusion(ui, index, lambda: log("estoque insuficiente aceito", **detail),
-                                     item=item, order_number=expected, log=log)
+            with ui.follow_window("pedido"):
+                ui.awaiting_stock = True
+                try:
+                    source = await_inclusion(ui, index, lambda: log("estoque insuficiente aceito", **detail),
+                                             item=item, order_number=expected, log=log)
+                finally:
+                    ui.awaiting_stock = False
             log("item incluído", confirmado_por=source, **detail)
         except Exception as exc:
             log("item interrompido", **detail, erro=str(exc))
@@ -438,8 +443,8 @@ def execution_folder():
 def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
     if sys.platform != "win32":
         raise RuntimeError("Execute o robô no Windows com o WinThor aberto.")
-    code(branch, True)
-    code(nf, True)
+    routes = [(order, code(order.shipping_branch or branch, True), code(order.shipping_branch or nf, True))
+              for order in orders]
     folder = execution_folder()
     folder.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
@@ -449,6 +454,7 @@ def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
     def log(event, **data):
         row = {"hora": datetime.now().astimezone().isoformat(), "evento": event,
                "arquivo": current.source if current else "", "filial_origem": current.branch if current else "",
+               "filial_recebe": (current.receiving_branch or current.branch) if current else "",
                "cliente_316": current.recipient if current else "", "filial_saida": branch,
                "filial_nf": nf, "pedido_origem": current.reference if current else "", **data}
         with Path(report["log"]).open("a", encoding="utf-8") as out:
@@ -477,7 +483,7 @@ def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
                     ui.attach()
                 else:
                     ui.attach(selected)
-                for index, current in enumerate(orders, 1):
+                for index, (current, branch, nf) in enumerate(routes, 1):
                     ui.check()
                     log("pedido na fila", indice_pedido=index, total_pedidos=len(orders))
                     previous = history.state(current)

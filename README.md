@@ -30,8 +30,8 @@ git archive --format=zip -o Atualizacao-316.zip HEAD -- ":(top,glob)*.py" window
 1. Para a distribuição portátil, extraia **todo** o ZIP em uma pasta onde seu usuário possa gravar arquivos. Abra **Pedido Automatico 316.exe**. Para ter um ícone na área de trabalho, crie um atalho para esse executável.
 2. A tela inicial procura o WinThor e lista as rotinas com janela aberta. Com o WinThor aberto em outra rotina, ela solicita a abertura da 316. Quando a 316 aparece, o aplicativo fixa o painel a seu lado. Para iniciar o lote, deixe a 316 na tela **Selecionar Cliente**.
 3. Clique em **Adicionar arquivos…**. Escolha um ou mais PDFs, CSVs ou XLSXs. Para acrescentar arquivos de outra pasta, clique novamente em **Adicionar arquivos…**. Confira os itens e a sequência numerada na fila antes de iniciar.
-4. Em **Filial que recebe**, confira ou informe o código da filial. Por exemplo, **58** busca a coluna B da base e retorna o cliente **90001** da coluna A. Quando o lote contém várias filiais, deixar esse campo vazio preserva o destino de cada pedido. Um valor informado nesse campo define o destinatário de todo o lote, visível na prévia.
-5. Informe a **Filial de saída (Filial e Filial NF)**. Por exemplo, **36** preenche ambos os campos do cabeçalho com **36**.
+4. Clique em **Configurar filiais por pedido…**. Cada linha identifica o arquivo e o pedido. A filial que recebe vem preenchida com a filial do documento. Ao alterá-la, confira na mesma linha o cliente encontrado na base.
+5. Preencha a **Saída / NF** de cada pedido e clique em **Salvar**. Por exemplo, uma saída **36** preenche Filial e Filial NF com **36** naquele pedido. A fila conserva as filiais configuradas ao acrescentar outros arquivos.
 6. Clique em **Iniciar pedido (usa mouse e teclado)**. O resultado mostra os números confirmados durante o lote, os já criados e eventuais gravações a conferir. Para interromper, use **Parar**, **Esc** ou **Ctrl+Shift+Q**. A parada encerra o envio de novos comandos e preserva o estado em que o WinThor ficou.
 
 ## Acesso pela TOTVS Cloud (GraphOn)

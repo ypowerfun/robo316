@@ -7,7 +7,7 @@ import json
 import os
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -120,6 +120,12 @@ class Order:
     source_notes: dict = field(default_factory=dict)
 
     receiving_branch: str = ""
+    shipping_branch: str = ""
+
+    def with_branches(self, receiving, shipping, clients):
+        receiving = code(receiving, branch=True)
+        return replace(self, receiving_branch=receiving, recipient=recipient(receiving, clients),
+                       shipping_branch=code(shipping, branch=True))
 
     def identity(self):
         # Sem número comercial, pedidos de arquivos diferentes continuam independentes.

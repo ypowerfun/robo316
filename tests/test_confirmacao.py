@@ -66,3 +66,22 @@ class BotaoNoFluxo(unittest.TestCase):
         (x, y), h = clicks[0]
         self.assertEqual(h, 77)
         self.assertTrue(525 < x < 599 and 377 < y < 402, clicks)
+
+
+@unittest.skipUnless(OCR, "OCR indisponível")
+class EstoqueCompacto(unittest.TestCase):
+    def test_popup_compacto_e_caixa_desenhada_na_venda(self):
+        from cloud_desktop316 import painted_confirmation, stock_confirmation
+        from detector import workflow
+        rules = workflow()["dialogos"]["estoque"]
+        with Image.open(FIXTURES/"estoque_compacto.png") as box:
+            self.assertTrue(stock_confirmation(box, rules, settings()))
+            screen = Image.new("RGB", (600, 400), "white")
+            screen.paste(box, (219, 101))
+            found = painted_confirmation(screen, (10, 20), 99, {}, settings(), stock=rules)
+            self.assertEqual(found.kind, "estoque")
+            self.assertTrue(272 < found.yes_point[0] < 347 and 256 < found.yes_point[1] < 281)
+            for area in ((57, 37, 242, 58), (57, 98, 243, 120), (61, 137, 100, 156)):
+                altered = box.copy()
+                altered.paste("white", area)
+                self.assertFalse(stock_confirmation(altered, rules, settings()))
