@@ -2,6 +2,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -58,6 +59,19 @@ class Inputs(unittest.TestCase):
             path = Path(folder)/"itens.csv"
             path.write_text("FILIAL;PRODUT;QTD\n58;123;1\n58;987;0")
             with self.assertRaisesRegex(ValueError, "linha 3"):
+                read_batch([path])
+
+    def test_quantidade_com_ponto_de_milhar_e_ambigua(self):
+        from input_reader import quantity
+        self.assertEqual(quantity("1.000,00"), 1000)
+        self.assertEqual(quantity("1,5"), Decimal("1.5"))
+        self.assertEqual(quantity("2.5"), Decimal("2.5"))
+        self.assertEqual(quantity("0.500"), Decimal("0.5"))
+        self.assertEqual(quantity(1.125), Decimal("1.125"))  # célula numérica do Excel
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"itens.csv"
+            path.write_text("FILIAL;PRODUT;QTD\n58;123;1\n58;987;1.000")
+            with self.assertRaisesRegex(ValueError, "linha 3.*ambígua"):
                 read_batch([path])
 
     @unittest.skipUnless(shutil.which("tesseract") or (ROOT / "runtime/tessdata/eng.traineddata").exists(), "OCR indisponível")

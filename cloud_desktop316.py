@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from detector import ActiveLoading, Desktop, Loading, ModalOpen, loading_text, normalized
+from detector import ActiveLoading, Desktop, Loading, ModalOpen, loading_text, normalized, painted_buttons
 from graphon import cloud_form, fits, grab, screen_name, words
 from ocr import recognize
 
@@ -423,10 +423,13 @@ class CloudDesktop(Desktop):
             tokens = words(image.resize((image.width*zoom, image.height*zoom)), self.cfg)
             points = [(l+(x+w//2)//zoom,t+(y+h//2)//zoom) for word,x,y,w,h in tokens
                       if normalized(word).strip("[]|().:_") in accepted]
+            if not points:
+                points = painted_buttons(image, labels, self.cfg, (l, t))
             if len(points) == 1:
                 self.modal_text(current)
                 return points[0]
-            return False
+            raise Loading(f"Mensagem {current.kind} em {current.rect}: {len(points)} botão(ões) com o rótulo; "
+                          f"OCR: {' '.join(w for w, *_ in tokens)[:120]!r}.")
         point = self.until(locate, "botão " + "/".join(labels))
         self.click(point, dialog.hwnd)
         def closed():

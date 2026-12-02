@@ -15,6 +15,16 @@ Instale o Tesseract OCR para Windows com o idioma `eng`. Crie a pasta `dados` e 
 
 Os testes usam a base e os pedidos fictícios em `tests/fixtures` e podem ser executados com `.venv\Scripts\python.exe -m unittest discover -s tests -v`.
 
+## Atualização da instalação portátil
+
+Feche o painel e extraia o ZIP de atualização na pasta que contém `Pedido Automatico 316.exe`, substituindo os módulos existentes. O ZIP de atualização reúne o painel, o executor e suas dependências Python na mesma revisão. A base local, o histórico e a calibração ficam na instalação.
+
+Para preparar uma atualização a partir de um clone sincronizado com o GitHub, use o commit que passou nos testes. O Git lê diretamente os arquivos desse commit.
+
+```bat
+git archive --format=zip -o Atualizacao-316.zip HEAD -- ":(top,glob)*.py" windows/iniciar.pyw
+```
+
 ## Abrir e fazer um pedido
 
 1. Para a distribuição portátil, extraia **todo** o ZIP em uma pasta onde seu usuário possa gravar arquivos. Abra **Pedido Automatico 316.exe**. Para ter um ícone na área de trabalho, crie um atalho para esse executável.
@@ -43,7 +53,7 @@ A conexão, o título publicado e o reconhecimento de um formulário dentro do m
 
 **Base de clientes.** Coloque sua base local em `dados/CNPJ FILIAIS RC.xlsx`. A aba ativa contém **Cliente** na coluna A e **Código** da filial na coluna B, incluindo códigos alfanuméricos como **1A**. Para atualizar o cadastro, substitua a base mantendo esse formato e reabra o aplicativo.
 
-**Planilhas.** Os cabeçalhos são `FILIAL;PRODUT;QTD`. O leitor também aceita `PRODUTO` e `QUANTIDADE`. Um mesmo arquivo pode conter várias filiais. As linhas da mesma filial formam um pedido e mantêm a ordem de origem, inclusive quando intercaladas. Use a coluna opcional `PEDIDO` para distinguir dois pedidos da mesma filial no mesmo arquivo. `ATALHO` pode conter F1 a F12 ou Enter. O padrão é F10. No XLSX, o leitor percorre as abas visíveis no mesmo formato. O fluxo das planilhas pula a aba Total.
+**Planilhas.** Os cabeçalhos são `FILIAL;PRODUT;QTD`. O leitor também aceita `PRODUTO` e `QUANTIDADE`. Um mesmo arquivo pode conter várias filiais. As linhas da mesma filial formam um pedido e mantêm a ordem de origem, inclusive quando intercaladas. Use a coluna opcional `PEDIDO` para distinguir dois pedidos da mesma filial no mesmo arquivo. `ATALHO` pode conter F1 a F12 ou Enter. O padrão é F10. Em `QTD` escrita como texto, use vírgula para decimais (**1,5**) e escreva mil como **1000** ou **1.000,00**. Um valor como **1.000** é recusado na prévia por ser ambíguo. No XLSX, o leitor percorre as abas visíveis no mesmo formato. O fluxo das planilhas pula a aba Total.
 
 **PDF.** O perfil lê o relatório **PEDIDO DE VENDA** fornecido, identifica FILIAL, CLIENTE, PEDIDO e a coluna QT.(UN.), e confere a soma das quantidades com o TOTAL do relatório. Cada sequência completa de páginas corresponde a um pedido. O OCR entra automaticamente nas páginas em imagem. A prévia indica o método usado. Os textos do rodapé aparecem para consulta. A segunda linha de Obs. recebe o código e o primeiro nome após o prefixo configurado.
 
@@ -84,7 +94,7 @@ Faça uma tela por vez. O terminal informa o campo a ser apontado. Use F8 para c
 
 A pasta `execucoes` contém um log JSONL por lote, a imagem da janela em caso de erro após a conexão e o histórico local em SQLite. O log registra o arquivo, o cliente, a filial de saída, o produto, a quantidade e a linha de origem. Um aviso inesperado ou uma perda de foco interrompe o lote. Antes de reiniciar, confira o pedido que ficou aberto e retorne à tela de seleção de cliente.
 
-A tentativa de gravação é registrada antes de F2. Se o recibo não puder ser confirmado, o número do cabeçalho aparece como **a conferir**. Consulte esse número no WinThor. Depois de conferir, execute **apenas o comando correspondente ao resultado**.
+A tentativa de gravação é registrada antes de F2. Se o recibo não puder ser confirmado, o número do cabeçalho aparece como **a conferir**. Consulte esse número no WinThor. Depois de conferir, clique em **Conferir pedidos pendentes…** no painel, selecione o número e escolha **Foi gravado** ou **Não foi gravado**. O painel pede confirmação antes de alterar o histórico. O mesmo pode ser feito no terminal, executando **apenas o comando correspondente ao resultado**.
 
 ```bat
 runtime\python.exe conferir.py NUMERO criado

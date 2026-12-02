@@ -39,9 +39,14 @@ def code(value, branch=False):
 
 
 def quantity(value):
+    typed = isinstance(value, str)
     value = string(value)
     if "," in value and re.fullmatch(r"(?:\d+|\d{1,3}(?:\.\d{3})+),\d+", value):
         value = value.replace(".", "").replace(",", ".")
+    elif typed and re.fullmatch(r"[1-9][0-9]{0,2}(?:\.[0-9]{3})+", value):
+        # Em texto, "1.000" pode ser mil (padrão brasileiro) ou um com três decimais.
+        # Recusar na prévia evita lançar uma quantidade mil vezes menor.
+        raise ValueError(f"Quantidade ambígua: {value!r}. Use 1000 ou 1.000,00 para mil e 1,5 para decimais.")
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]{1,6})?", value) or Decimal(value) <= 0:
         raise ValueError(f"Quantidade inválida: {value!r}")
     return Decimal(value)

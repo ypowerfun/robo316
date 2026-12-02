@@ -13,6 +13,20 @@ from detector import ActiveLoading, Desktop, FocusLost, Loading, ModalOpen, Stop
 from input_reader import ROOT, cnpj_digits, code, load_clients
 
 
+def code_version():
+    """Identifica o código carregado na abertura do painel (o log mostra se a atualização entrou)."""
+    import hashlib
+    digest = hashlib.sha256()
+    for name in ("runner.py", "detector.py", "cloud_desktop316.py", "input_reader.py",
+                 "graphon.py", "dock.py", "wininput.py", "app.py"):
+        path = ROOT / name
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n") if path.is_file() else b"")
+    return digest.hexdigest()[:8]
+
+
+VERSION = code_version()
+
+
 class Emergency:
     """RegisterHotKey global com confirmação do registro antes da primeira entrada."""
     def __init__(self, stop):
@@ -447,7 +461,7 @@ def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
                 ui.other_selections = {f.hwnd for f in forms if f.screen == "selecao" and f.pid == selected.pid
                                        and f.hwnd != selected.hwnd and not ui.gui.IsChild(f.hwnd, selected.hwnd)
                                        and not ui.gui.IsChild(selected.hwnd, f.hwnd)}
-                log("janela vinculada ao lote", processo_id=selected.pid, janela=selected.hwnd,
+                log("janela vinculada ao lote", versao=VERSION, processo_id=selected.pid, janela=selected.hwnd,
                     selecoes_detectadas=sum(f.screen == "selecao" for f in forms))
                 if selected.cloud:
                     ui.attach()
@@ -462,7 +476,8 @@ def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
                             report["ja_criados"].append(number)
                             log("pedido já criado", numero=number)
                             continue
-                        raise RuntimeError(f"Gravação anterior a conferir no WinThor: {number}.")
+                        raise RuntimeError(f"Gravação anterior a conferir no WinThor: {number}. "
+                                   "Consulte o número e use \"Conferir pedidos pendentes…\" no painel.")
                     process_order(ui, current, branch, nf, cfg, history, report, log)
         except Exception as exc:
             report["erro"] = str(exc)

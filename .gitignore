@@ -19,6 +19,9 @@ instalador-graphon/
 *.pdf
 *.png
 !tests/aviso_frete.png
+!tests/fixtures/total_rotulo_obs.png
+!tests/fixtures/total_obs2_vazio.png
+!tests/fixtures/confirmacao_gravar.png
 !tests/fixtures/base.xlsx
 !tests/fixtures/itens.csv
 !tests/fixtures/pedido.pdf

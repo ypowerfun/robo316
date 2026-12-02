@@ -56,6 +56,22 @@ def customer_field_ocr(image, field, cfg):
     return read_ocr_field(field, text.strip())
 
 
+def free_text_ocr(image, cfg):
+    """Lê um campo de texto livre (ex.: Obs. 2) sem a moldura esquerda do controle."""
+    from PIL import Image, ImageOps
+    gray = image.convert("L")
+    if gray.width < 8 or gray.height < 6:
+        return ""
+    inner = ImageOps.expand(gray.crop((3, 2, gray.width-1, gray.height-1)), border=6, fill=255)
+    zoom = inner.resize((inner.width*4, inner.height*4), Image.Resampling.LANCZOS)
+    return recognize(zoom, cfg, layout=7).strip()
+
+
+def text_key(value):
+    """Letras e dígitos na ordem digitada. O OCR pode fundir espaços ou ler a borda como '|'."""
+    return re.sub(r"[^A-Z0-9]", "", normalized(value))
+
+
 def order_number_ocr(image, cfg):
     """Lê o Nº Pedido alinhado à direita, preservando os dígitos em negrito."""
     from PIL import Image, ImageOps
@@ -82,6 +98,59 @@ def order_number_ocr(image, cfg):
                 return value
     # Manter as tentativas para o diagnóstico, sem escolher um valor incerto.
     return "OCR [" + " / ".join(observations) + "]"
+
+
+def caption_has(image, label, cfg):
+    """Procura o rótulo de uma aba. Retorna (encontrado, leituras para o diagnóstico)."""
+    from PIL import Image, ImageOps
+    # A borda da janela encostada no texto (ex.: "Obs.:" na aba Total) faz o OCR
+    # devolver vazio. Uma margem branca isola o rótulo sem mudar a região calibrada.
+    gray = image.convert("L")
+    padded = ImageOps.expand(gray, border=8, fill=255)
+    variants = ((image.resize((image.width*3, image.height*3)), 11),
+                (padded.resize((padded.width*3, padded.height*3), Image.Resampling.LANCZOS), 11),
+                (padded.resize((padded.width*4, padded.height*4), Image.Resampling.LANCZOS), 7))
+    captions = []
+    for variant, layout in variants:
+        caption = recognize(variant, cfg, layout=layout)
+        if label in normalized(caption):
+            return True, captions
+        captions.append(caption.strip()[:40])
+    return False, captions
+
+
+def painted_buttons(image, labels, cfg, origin=(0, 0)):
+    """Centros dos botões desenhados cujo rótulo está em labels.
+
+    O OCR da caixa inteira não lê o botão em foco: a moldura escura e a letra
+    sublinhada (&Sim) somem na leitura. Cada botão é localizado pela borda
+    inferior e pela borda direita escuras e lido separadamente.
+    """
+    from PIL import Image, ImageOps
+    accepted = {re.sub(r"[^A-Z]", "", normalized(x)) for x in labels}
+    gray = image.convert("L")
+    width, height = gray.size
+    dark = gray.point(lambda v: 1 if v <= 145 else 0).tobytes()
+    edge = re.compile(rb"(?<!\x01)\x01{45,140}(?!\x01)")
+    seen, found = [], []
+    for y in range(20, height):
+        for run in edge.finditer(dark, y*width, (y+1)*width):
+            left, right = run.start() - y*width, run.end() - y*width
+            if any(abs(left-a) <= 4 and abs(right-b) <= 4 and 0 <= y-c <= 4 for a, b, c in seen):
+                continue
+            seen.append((left, right, y))
+            # A borda direita do botão desce até a borda inferior.
+            column = [dark[yy*width + right-1] for yy in range(y-16, y)]
+            if sum(column) < 13:
+                continue
+            cell = ImageOps.expand(gray.crop((left+3, y-22, right-3, y-2)), border=6, fill=255)
+            for scale, layout in ((4, 7), (3, 8), (4, 8)):
+                zoom = cell.resize((cell.width*scale, cell.height*scale), Image.Resampling.LANCZOS)
+                text = re.sub(r"[^A-Z]", "", normalized(recognize(zoom, cfg, layout=layout)))
+                if text in accepted:
+                    found.append((origin[0] + (left+right)//2, origin[1] + y-12))
+                    break
+    return found
 
 
 def painted_radio(image, expected_x, expected_y):
@@ -351,6 +420,8 @@ class Desktop:
                 return digits
         if field == "nome_transportadora":
             return customer_field_ocr(image, field, self.cfg)
+        if field == "obs2":
+            return free_text_ocr(image, self.cfg)
         text = recognize(image.resize((image.width*3, image.height*3)), self.cfg, layout=7)
         result = read_ocr_field(field, text)
         if field in {"transportadora", "contador"} and not re.fullmatch(r"[0-9]+", result):
@@ -444,9 +515,10 @@ class Desktop:
         else:
             left = self.mapped_box(self.hwnd, screen, field)[0] - self.flow["telas"][screen]["campos"][field][0]
             box, label = (left+2, t-28, l-2, t+2), "OBS"
-        image = self.grab(box)
-        caption = recognize(image.resize((image.width*3,image.height*3)), self.cfg, layout=11)
-        return label in normalized(caption)
+        found, captions = caption_has(self.grab(box), label, self.cfg)
+        if not found:
+            raise Loading(f"Rótulo {label} da aba {screen} ainda não reconhecido. OCR: {captions}")
+        return True
 
     def click_field(self, screen, field):
         # Recalcular a posição a cada sondagem: a rotina pode mover-se ao abrir o cabeçalho.
@@ -516,6 +588,9 @@ class Desktop:
                     return Decimal(actual.replace(",", ".")) == Decimal(value.replace(",", "."))
                 except InvalidOperation:
                     return False
+            if field not in OCR_CODE_FIELDS:
+                # Texto livre: conferir todas as letras e dígitos, sem depender dos espaços lidos.
+                return text_key(actual) == text_key(value)
             return actual == value
         try:
             self.until(matches, f"atualização do campo {field}")
@@ -620,15 +695,22 @@ class Desktop:
             if found:
                 if len(found) == 1 and self.gui.IsWindowEnabled(found[0]):
                     return self.center(self.gui.GetWindowRect(found[0]))
-                return False
+                raise Loading(f"{len(found)} controle(s) nativo(s) com o rótulo, aguardando um habilitado.")
             box = self.gui.GetWindowRect(h)
             image = self.grab(box)
             scale = 2
             tsv = recognize(image.resize((image.width*scale, image.height*scale)), self.cfg, layout=11, tsv=True)
             words = [r for r in csv.DictReader(io.StringIO(tsv), delimiter="\t")
                      if normalized(r["text"]) in accepted and float(r["conf"]) >= 65]
+            if not words:
+                points = painted_buttons(image, labels, self.cfg, box[:2])
+                if len(points) == 1:
+                    return points[0]
+                read = [r["text"] for r in csv.DictReader(io.StringIO(tsv), delimiter="\t") if r["text"].strip()]
+                raise Loading(f"Janela {box}: {len(points)} botão(ões) desenhado(s) com o rótulo; "
+                              f"OCR da caixa: {' '.join(read)[:120]!r}.")
             if len(words) != 1:
-                return False
+                raise Loading(f"Rótulo lido {len(words)} vezes na janela {box}.")
             word = words[0]
             return (box[0] + (int(word["left"]) + int(word["width"])//2)//scale,
                     box[1] + (int(word["top"]) + int(word["height"])//2)//scale)
