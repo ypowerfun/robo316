@@ -96,6 +96,29 @@ def fits(rect, size, tolerance):
     return abs(r-l-size[0]) <= tolerance and abs(b-t-size[1]) <= tolerance
 
 
+def profile_scale(rect, size, tolerance):
+    """Escala (sx, sy) que leva o perfil calibrado à janela atual, ou None.
+
+    Outra escala de tela do Windows (125%, 150%...) amplia a 316 por inteiro:
+    largura e altura crescem na mesma proporção e os campos acompanham.
+    """
+    l, t, r, b = rect
+    width, height = r-l, b-t
+    if abs(width-size[0]) <= tolerance and abs(height-size[1]) <= tolerance:
+        return 1.0, 1.0
+    sx, sy = width/size[0], height/size[1]
+    # A borda da janela não acompanha a escala: tolerar alguns pixels de diferença.
+    if 0.7 <= sx <= 3.0 and abs(sx-sy) <= 0.03 + 2*tolerance/max(size):
+        return sx, sy
+    return None
+
+
+def scale_box(box, scale):
+    sx, sy = scale
+    x1, y1, x2, y2 = box
+    return round(x1*sx), round(y1*sy), round(x2*sx), round(y2*sy)
+
+
 def border_runs(image, widths, tolerance):
     """Localiza bordas superiores horizontais com a largura física do formulário."""
     # Reduz o custo de busca. A posição é refinada pela linha e coluna no original.

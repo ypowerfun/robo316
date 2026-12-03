@@ -105,7 +105,7 @@ class Panel:
         self.events = queue.Queue()
         self.stop = threading.Event()
         root.title("Pedido automático · 316")
-        root.geometry(f"{WIDTH}x610")
+        root.geometry(f"{WIDTH}x640")
         root.attributes("-topmost", True)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.columnconfigure(0, weight=1)
@@ -155,6 +155,8 @@ class Panel:
         self.pending_button.grid(row=3, sticky="ew", padx=6, pady=(0, 3))
         self.created_button = ttk.Button(root, text="Pedidos criados…", command=self.show_created)
         self.created_button.grid(row=4, sticky="ew", padx=6, pady=(0, 3))
+        self.calibrate_button = ttk.Button(root, text="Calibrar telas…", command=self.calibrate)
+        self.calibrate_button.grid(row=5, sticky="ew", padx=6, pady=(0, 3))
         self.refresh()
         root.after(100, self.poll)
         root.after(200, self.dock)
@@ -172,6 +174,20 @@ class Panel:
             except Exception as exc:
                 self.events.put(("diagnostico", f"Falha ao verificar os controles: {exc}"))
         threading.Thread(target=work, daemon=True).start()
+
+    def calibrate(self):
+        """Abre a calibração guiada em um console, com o Python do aplicativo."""
+        import subprocess
+        if self.running or self.reading:
+            return
+        python = Path(sys.executable)
+        if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").is_file():
+            python = python.with_name("python.exe")
+        try:
+            subprocess.Popen([str(python), "-E", "-s", str(ROOT / "calibrar.py")], cwd=str(ROOT),
+                             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        except OSError as exc:
+            messagebox.showerror("Calibrar telas", f"Não foi possível abrir a calibração: {exc}", parent=self.root)
 
     def show_created(self):
         from conferir import created_orders
@@ -339,6 +355,7 @@ class Panel:
         self.inspect_button.configure(state=state)
         self.pending_button.configure(state=state)
         self.created_button.configure(state=state)
+        self.calibrate_button.configure(state=state)
         self.routes_button.configure(state=state if self.orders else "disabled")
         for w in (self.add, self.clear):
             w.configure(state=state)
@@ -525,7 +542,7 @@ class Panel:
                         g.SetWindowPos(handle, c.HWND_TOPMOST, x, y, WIDTH, height, flags)
                     self.last_box = box
                 if not box and (not self.last_form or h != self.last_form.hwnd):
-                    self.root.geometry(f"{WIDTH}x610")
+                    self.root.geometry(f"{WIDTH}x640")
                 self.dock_status.set((("GraphOn · " if form.cloud else "") + "Rotinas: " + ", ".join(sorted(routines, key=int)) + " · painel 316")
                                      if box else ("316 em primeiro plano durante o pedido." if self.running else
                                                   "Restaure a 316 e libere espaço ao lado."))

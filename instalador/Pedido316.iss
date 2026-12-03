@@ -73,6 +73,7 @@ Source: "{#Src}\exemplos\*"; DestDir: "{app}\exemplos"; Flags: ignoreversion rec
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; IconFilename: "{app}\windows\robo.ico"
 Name: "{autoprograms}\Verificar instalação do Pedido Automático 316"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\instalador\verificar-instalacao.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\windows\robo.ico"
+Name: "{autoprograms}\Calibrar telas da 316"; Filename: "{app}\Calibrar 316.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\windows\robo.ico"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; IconFilename: "{app}\windows\robo.ico"; Tasks: desktopicon
 
 [Run]

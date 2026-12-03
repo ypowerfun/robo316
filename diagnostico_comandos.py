@@ -1,4 +1,8 @@
 """Inventário somente leitura de controles da 316 na sessão Windows atual."""
+import usar_runtime
+
+usar_runtime.ensure()
+
 import json
 import os
 import re

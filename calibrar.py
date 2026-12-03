@@ -1,4 +1,11 @@
-"""Calibra as regiões de uma tela a partir de dois cantos apontados com F8."""
+"""Calibra as regiões de uma tela a partir de dois cantos apontados com F8.
+
+Sem argumentos, guia a calibração de todas as telas (seleção, cabeçalho, itens, total).
+"""
+import usar_runtime
+
+usar_runtime.ensure()
+
 import argparse
 import ctypes
 from ctypes import wintypes
@@ -72,16 +79,75 @@ def calibrate(screen, fields):
     print(f"Perfil salvo em {target}.")
 
 
+GUIDE = {
+    "selecao": "Abra a 316 na tela Selecionar Cliente.",
+    "cabecalho": "Inicie um pedido de teste (F10) e deixe a aba Cabeçalho (F4) visível.",
+    "itens": "No mesmo pedido, abra a aba Itens (F5).",
+    "total": "No mesmo pedido, abra a aba Total (F7). Ao final, cancele o pedido de teste (F9).",
+}
+
+
+def open_sizes(flow):
+    """Tamanho das janelas da 316 abertas e se o robô já ajusta o perfil sozinho."""
+    from graphon import profile_scale
+    lines = []
+    for form in survey(flow=flow)[2]:
+        l, t, r, b = form.rect
+        screens = ["selecao"] if form.screen == "selecao" else ["cabecalho", "itens", "total"]
+        for screen in screens:
+            scale = profile_scale(form.rect, flow["telas"][screen]["tamanho"], flow["tolerancia_tamanho_px"])
+            state = ("igual ao perfil" if scale == (1.0, 1.0) else
+                     f"ajuste automático (escala {scale[0]:.2f})" if scale else "precisa calibrar")
+            lines.append(f"  {screen}: janela {r-l}x{b-t}, perfil {flow['telas'][screen]['tamanho']} → {state}")
+    return lines
+
+
+def guided():
+    flow = workflow()
+    print("Calibração guiada da rotina 316. Para cada tela, aponte os cantos internos de cada campo")
+    print("com o mouse e tecle F8. ESC descarta a tela em andamento.\n")
+    try:
+        sizes = open_sizes(flow)
+    except Exception as exc:
+        sizes = [f"  (não foi possível listar as janelas da 316: {exc})"]
+    if sizes:
+        print("Janelas da 316 abertas agora:")
+        print("\n".join(sizes))
+        print("Telas com 'igual ao perfil' ou 'ajuste automático' não precisam de calibração.\n")
+    for screen, hint in GUIDE.items():
+        fields = ", ".join(flow["telas"][screen]["campos"])
+        answer = input(f"[{screen}] {hint}\nCampos: {fields}\n"
+                       "Enter para calibrar esta tela, P para pular, S para sair: ").strip().upper()
+        if answer == "S":
+            break
+        if answer == "P":
+            continue
+        try:
+            with capture_keys():
+                calibrate(screen, [])
+        except KeyboardInterrupt:
+            print("Calibração desta tela descartada.")
+        except (RuntimeError, ValueError) as exc:
+            print(f"Não calibrada: {exc}")
+        flow = workflow()
+        print()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tela", choices=list(workflow()["telas"]))
+    parser.add_argument("tela", nargs="?", choices=list(workflow()["telas"]))
     parser.add_argument("campos", nargs="*")
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("A calibração requer o WinThor no Windows.")
     dpi_aware()
     try:
-        with capture_keys():
-            calibrate(args.tela, args.campos)
+        if args.tela:
+            with capture_keys():
+                calibrate(args.tela, args.campos)
+        else:
+            guided()
     except KeyboardInterrupt:
         print("Calibração descartada.")
+    if not args.tela:
+        input("\nCalibração encerrada. Enter para fechar.")

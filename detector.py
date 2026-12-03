@@ -355,6 +355,12 @@ def dpi_aware():
     ctypes.windll.user32.SetProcessDPIAware()
 
 
+def calibration_message(screen, size, profile):
+    return (f"A janela {screen} tem {size[0]}x{size[1]} px e o perfil calibrado {profile[0]}x{profile[1]} px, "
+            "sem proporção que permita o ajuste automático. Clique em \"Calibrar telas…\" no painel "
+            "(ou abra \"Calibrar 316.cmd\") com essa tela da 316 aberta.")
+
+
 class Loading(RuntimeError):
     """Estado transitório observado durante a leitura da tela."""
 
@@ -547,14 +553,23 @@ class Desktop:
         return self.mapped_box(h, screen, field)
 
     def mapped_box(self, h, screen, field):
-        l, t, r, b = self.gui.GetWindowRect(h)
+        from graphon import profile_scale, scale_box
+        rect = l, t, r, b = self.gui.GetWindowRect(h)
         spec = self.flow["telas"][screen]
-        w, ht = spec["tamanho"]
-        tol = self.flow["tolerancia_tamanho_px"]
-        if abs(r-l-w) > tol or abs(b-t-ht) > tol:
-            raise RuntimeError(f"Tamanho de {screen}: {r-l}x{b-t}, perfil {w}x{ht}. Use calibrar.py.")
-        x1, y1, x2, y2 = spec["campos"][field]
+        scale = profile_scale(rect, spec["tamanho"], self.flow["tolerancia_tamanho_px"])
+        if scale is None:
+            raise RuntimeError(calibration_message(screen, (r-l, b-t), spec["tamanho"]))
+        self.note_scale(screen, scale, (r-l, b-t))
+        x1, y1, x2, y2 = scale_box(spec["campos"][field], scale)
         return (l+x1, t+y1, l+x2, t+y2)
+
+    def note_scale(self, screen, scale, size):
+        # Registrar uma vez por tela o ajuste automático do perfil (escala do Windows).
+        noted = self.__dict__.setdefault("noted_scales", {})
+        if scale != (1.0, 1.0) and noted.get(screen) != scale:
+            noted[screen] = scale
+            self.waiting(f"perfil de {screen} ajustado à janela {size[0]}x{size[1]} "
+                         f"(escala {scale[0]:.2f} x {scale[1]:.2f})")
 
     @staticmethod
     def grab(box):

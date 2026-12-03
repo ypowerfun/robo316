@@ -5,8 +5,8 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from detector import ActiveLoading, Covered, Desktop, Loading, ModalOpen, free_freight_prompt, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
-from graphon import cloud_form, fits, grab, screen_name, words
+from detector import ActiveLoading, Covered, Desktop, Loading, ModalOpen, calibration_message, free_freight_prompt, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
+from graphon import cloud_form, grab, profile_scale, scale_box, screen_name, words
 from ocr import recognize
 
 
@@ -468,9 +468,11 @@ class CloudDesktop(Desktop):
             return super().mapped_box(h, screen, field)
         rect = self.form.rect
         spec = self.flow["telas"][screen]
-        if not fits(rect, spec["tamanho"], self.flow["tolerancia_tamanho_px"]):
-            raise RuntimeError(f"Confira a calibração de {screen} na sessão GraphOn.")
-        a,b,c,d = spec["campos"][field]
+        scale = profile_scale(rect, spec["tamanho"], self.flow["tolerancia_tamanho_px"])
+        if scale is None:
+            raise RuntimeError(calibration_message(screen, (rect[2]-rect[0], rect[3]-rect[1]), spec["tamanho"]))
+        self.note_scale(screen, scale, (rect[2]-rect[0], rect[3]-rect[1]))
+        a,b,c,d = scale_box(spec["campos"][field], scale)
         return rect[0]+a, rect[1]+b, rect[0]+c, rect[1]+d
 
     def confirm(self, phrase, label):

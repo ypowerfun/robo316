@@ -92,9 +92,11 @@ Enquanto o WinThor exibir um aviso reconhecido de carregamento, como “Aguarde�
 
 O perfil inicial foi montado pelos prints da rotina PCSIS316 versão 38.0.09.150. **A primeira execução precisa ser conferida na sua estação.** Os exemplos de entrada foram testados. O executável abriu no Wine com as bibliotecas Windows incluídas. A listagem e a fixação do painel foram exercitadas com janelas Win32 de teste das rotinas 238 e 316. Os passos da venda foram testados em simulação. O texto exato do último recibo e a posição dos campos da sua instalação ainda precisam de validação no WinThor.
 
-O painel ocupa 320 pixels ao lado da 316 quando há espaço. Durante o lote a rotina pode ficar à frente do painel, deixando os campos visíveis para leitura. O painel acompanha a movimentação da janela, pode restaurá-la se estiver maximizada e reposicioná-la horizontalmente. A leitura e os cliques usam regiões relativas à janela. A escala do Windows, o tema ou uma versão diferente do WinThor podem exigir calibração.
+O painel ocupa 320 pixels ao lado da 316 quando há espaço. Durante o lote a rotina pode ficar à frente do painel, deixando os campos visíveis para leitura. O painel acompanha a movimentação da janela, pode restaurá-la se estiver maximizada e reposicioná-la horizontalmente. A leitura e os cliques usam regiões relativas à janela.
 
-Para calibrar, feche o painel, mantenha a aba correspondente aberta na rotina e execute no terminal, a partir da pasta extraída.
+Quando a janela da 316 tem outro tamanho que o perfil calibrado (por exemplo, a escala de exibição do Windows em 125% ou 150% em outro computador), o robô ajusta as regiões proporcionalmente e registra a escala no log. Não é preciso calibrar nesse caso. A calibração só é pedida quando a janela muda de proporção (outro tema ou outra versão do WinThor).
+
+Para calibrar, clique em **Calibrar telas…** no painel, abra `Calibrar 316.cmd` na pasta do aplicativo ou use o atalho **Calibrar telas da 316** no menu Iniciar. O console guia as quatro telas na ordem (seleção, cabeçalho, itens e total): ele mostra o tamanho de cada janela aberta, avisa as telas que o ajuste automático já cobre e permite pular qualquer uma. O console sempre usa o Python do aplicativo, mesmo que `calibrar.py` seja aberto com outro Python do computador. Para calibrar uma tela específica:
 
 ```bat
 runtime\python.exe calibrar.py selecao

@@ -1,4 +1,8 @@
 """Concilia um único pedido após a conferência do número no WinThor."""
+import usar_runtime
+
+usar_runtime.ensure()
+
 import argparse
 import json
 import sqlite3
