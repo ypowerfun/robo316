@@ -155,7 +155,7 @@ CODE_DIGITS = str.maketrans({"O": "0", "D": "0", "Q": "0", "I": "1", "L": "1", "
                              "Z": "2", "S": "5", "B": "8", "G": "6"})
 
 
-def short_code_ocr(image, field, cfg):
+def short_code_ocr(image, field, cfg, *, exact_only=False):
     """Lê códigos curtos (filial, filial NF, tipo de venda, produto, Qtde).
 
     No GraphOn os dígitos têm 8 px de altura e traço de 1 px: ampliados em
@@ -167,7 +167,7 @@ def short_code_ocr(image, field, cfg):
     gray = image.convert("L")
     w, h = gray.size
     if w < 6 or h < 6:
-        return ""
+        return None if exact_only else ""
     dark = lambda v: v < 200
     px = gray.load()
     # Linhas e colunas da moldura (relevo cinza) delimitam a área do texto,
@@ -192,6 +192,8 @@ def short_code_ocr(image, field, cfg):
             r"[0-9]+[A-Z]?" if field in ("filial", "filial_nf") else r"[0-9]+")
         if exact == "" or re.fullmatch(pattern, exact):
             return exact
+    if exact_only:
+        return None
     l, t, r, b = bounds
     glyphs = area.crop((max(l-1, 0), max(t-1, 0), min(r+1, area.width), min(b+1, area.height)))
     # Campo desabilitado ou captura comprimida deixa o texto cinza.
@@ -674,7 +676,10 @@ class Desktop:
                 values[field] = native
             else:
                 crop = frame.crop((l-left,t-top,r-left,b-top))
-                values[field] = customer_field_ocr(crop, field, self.cfg)
+                # Código e CNPJ na fonte fixa dos edits: leitura exata antes do OCR
+                # (o OCR trocou 9 por 3 no CNPJ e o cadastro nunca era confirmado).
+                exact = short_code_ocr(crop, "cliente", self.cfg, exact_only=True) if field in ("cliente", "cnpj") else None
+                values[field] = exact or customer_field_ocr(crop, field, self.cfg)
         if self.foreground() != h or self.mapped_box(h, screen, fields[0]) != boxes[fields[0]]:
             raise Loading("O formulário mudou durante a leitura.")
         return values

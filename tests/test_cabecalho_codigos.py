@@ -106,6 +106,18 @@ class FonteDosEdits(unittest.TestCase):
             image.putpixel((image.width-3, y), 0)
         self.assertEqual(glyph_text(image), "135")
 
+    def test_cnpj_lido_exatamente_dentro_da_moldura(self):
+        # O OCR leu 41032961012030 (9 → 3) e a seleção nunca confirmava o cliente.
+        text = self.draw("41032961012090")
+        field = Image.new("L", (text.width+6, 19), 255)
+        field.paste(text, (4, 3))
+        for x in range(field.width):
+            field.putpixel((x, 0), 160)
+        for y in range(field.height):
+            field.putpixel((1, y), 160)
+        self.assertEqual(short_code_ocr(field, "cliente", None, exact_only=True), "41032961012090")
+        self.assertIsNone(short_code_ocr(Image.new("L", (4, 4), 255), "cliente", None, exact_only=True))
+
     def test_glifo_desconhecido_volta_ao_ocr(self):
         image = self.draw("1")
         for y in range(3, 11):

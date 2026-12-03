@@ -130,6 +130,7 @@ class Simulated316:
     receipt_messages = Desktop.receipt_messages
     continue_blocks = Desktop.continue_blocks
     customer_tax_ids = {}
+    waiting = staticmethod(lambda label: None)
     def header_recipient(self, expected):
         return self.fields["cliente"] == expected
 
@@ -419,6 +420,19 @@ class Waiting(unittest.TestCase):
             with self.assertRaisesRegex(TimeoutError,"código lido"):
                 select_customer(ui,"90001")
             ui.key.assert_called_once_with("selecao","ENTER")
+
+    def test_selecao_registra_o_motivo_da_espera(self):
+        old = dict(cliente="200", nome="CLIENTE ANTERIOR", endereco="AV. ANTERIOR", cnpj="")
+        current = {**old, "cliente": "90001", "cnpj": "00.000.000/0002-00", "nome": "EXEMPLO"}
+        ui = Simulated316()
+        ui.customer_tax_ids = {"90001": "00000000000100"}
+        ui.customer_snapshot = Mock(side_effect=[old] + [current]*12)
+        ui.write, ui.key, ui.waiting = Mock(), Mock(), Mock()
+        with self.assertRaises(TimeoutError):
+            select_customer(ui, "90001")
+        reasons = [c.args[0] for c in ui.waiting.call_args_list]
+        self.assertEqual(len(reasons), 1, reasons)
+        self.assertIn("CNPJ lido 00000000000200 diferente da base 00000000000100", reasons[0])
 
     def test_estoque_e_contador_atrasados(self):
         ui = Simulated316()

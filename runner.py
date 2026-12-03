@@ -162,14 +162,23 @@ def select_customer(ui, key):
         reason = (f"código lido {current!r}, campos preenchidos {', '.join(present) or 'nenhum'}, "
                   f"campos atualizados {', '.join(fresh) or 'nenhum'}")
         if expected_tax and tax and not tax_matches:
-            reason += ", CNPJ diferente da base"
-            return False
+            reason += f", CNPJ lido {tax} diferente da base {expected_tax}"
+            return pending()
         if current != key and (re.fullmatch(r"[0-9]+", current) or not tax_matches):
-            return False
+            return pending()
         # O CNPJ exclusivo da base identifica também um cadastro já exibido antes do Enter.
         # Estabilizar a identidade do cliente, não a transcrição inteira do endereço.
         if present and (tax_matches or (fresh and current == key)):
             return key
+        return pending()
+
+    shown = ""
+    def pending():
+        # Registrar o motivo da espera no log e no painel quando ele muda.
+        nonlocal shown
+        if reason != shown:
+            shown = reason
+            ui.waiting(f"cadastro do cliente {key}: {reason}")
         return False
 
     with ui.follow_window("selecao"):
