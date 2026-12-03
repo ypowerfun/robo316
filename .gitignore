@@ -25,6 +25,9 @@ instalador-graphon/
 !tests/fixtures/confirmacao_gravar_foco.png
 !tests/fixtures/cabecalho_codigos_graphon.png
 !tests/fixtures/cabecalho_codigos_cinza.png
+!tests/fixtures/itens_campos_graphon.png
+!tests/fixtures/itens_qtde_50.png
+!tests/fixtures/itens_qtde_200.png
 !tests/fixtures/estoque_compacto.png
 !tests/fixtures/rodape_bloqueios.png
 !tests/fixtures/recibo_bloqueado.png

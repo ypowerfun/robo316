@@ -72,12 +72,91 @@ def text_key(value):
     return re.sub(r"[^A-Z0-9]", "", normalized(value))
 
 
+# Glifos da fonte de 8 px dos edits da 316 publicada no GraphOn, binarizados
+# em tons de cinza < 160 (capturas da rotina real). O desenho é fixo: comparar
+# pixel a pixel é exato onde o OCR troca 5 por 3/9 e lê "12" como "fiz".
+GLYPHS = {
+    "0": ".###.|#...#|#...#|#...#|#...#|#...#|#...#|.###.",
+    "1": ".#.|##.|.#.|.#.|.#.|.#.|.#.|###",
+    "2": "####.|...#.|...#.|...#.|..#..|.#...|#....|#####",
+    "3": "####|...#|...#|.##.|...#|...#|...#|###.",
+    "4": "...##.|..###.|..#.#.|.#..#.|######|....#.|....#.|....#.",
+    "5": "####|#...|#...|####|...#|...#|...#|###.",
+    "6": "..###|.#...|#....|####.|#...#|#...#|##..#|.###.",
+    "7": "#####|...##|...#.|..##.|..#..|.##..|.#...|##...",
+    "8": ".###.|#...#|#...#|.###.|#...#|#...#|#...#|.###.",
+    "9": ".###.|#...#|#...#|#...#|.####|....#|...##|.###.",
+    "U": "#....#|#....#|#....#|#....#|#....#|#....#|#....#|.####.",
+    ",": "##|#.|#.",
+}
+GLYPH_OFFSET = {",": 6}  # A vírgula começa na sétima linha dos dígitos.
+
+
+def glyph_text(gray):
+    """Decodifica a linha de um edit pela fonte fixa; None se houver glifo desconhecido."""
+    w, h = gray.size
+    lo, hi = gray.getextrema()
+    if hi - lo < 40:
+        return ""
+    if lo > 60:  # Texto cinza de campo desabilitado.
+        from PIL import ImageOps
+        gray = ImageOps.autocontrast(gray)
+    px = gray.load()
+    ink = [[px[x, y] < 160 for x in range(w)] for y in range(h)]
+    if sum(map(sum, ink)) > w*h/2:
+        # Texto selecionado: letras claras sobre a faixa azul.
+        ink = [[not v for v in row] for row in ink]
+    # O cursor de edição é um traço de 1 px mais alto que os dígitos.
+    for x in range(w):
+        rows = [y for y in range(h) if ink[y][x]]
+        left = x > 0 and any(ink[y][x-1] for y in range(h))
+        right = x < w-1 and any(ink[y][x+1] for y in range(h))
+        if rows and not left and not right and rows[-1]-rows[0] >= 9:
+            for y in rows:
+                ink[y][x] = False
+    used = [x for x in range(w) if any(ink[y][x] for y in range(h))]
+    if not used:
+        return ""
+    top = min(y for y in range(h) if any(ink[y]))
+    templates = {c: [row for row in g.split("|")] for c, g in GLYPHS.items()}
+
+    def mismatch(char, x0):
+        rows = templates[char]
+        tw, off = len(rows[0]), GLYPH_OFFSET.get(char, 0)
+        if x0 + tw > w:
+            return None
+        errors = 0
+        for y in range(top-1, top+10):
+            for dx in range(tw):
+                inside = 0 <= y-top-off < len(rows)
+                want = inside and rows[y-top-off][dx] == "#"
+                have = 0 <= y < h and ink[y][x0+dx]
+                errors += want != have
+        return errors
+
+    text, x = "", used[0]
+    while x <= used[-1]:
+        if not any(ink[y][x] for y in range(h)):
+            x += 1
+            continue
+        scored = [(e, -len(templates[c][0]), c) for c in templates
+                  if (e := mismatch(c, x)) is not None]
+        if not scored:
+            return None
+        errors, width, char = min(scored)
+        if errors > 1:
+            return None
+        text += char
+        x -= width  # O glifo seguinte pode vir encostado (ex.: 200, 2U).
+    return text
+
+
 CODE_DIGITS = str.maketrans({"O": "0", "D": "0", "Q": "0", "I": "1", "L": "1", "T": "1",
                              "Z": "2", "S": "5", "B": "8", "G": "6"})
 
 
 def short_code_ocr(image, field, cfg):
-    """Lê códigos curtos do cabeçalho (filial, filial NF, tipo de venda).
+    """Lê códigos curtos (filial, filial NF, tipo de venda, produto, Qtde).
 
     No GraphOn os dígitos têm 8 px de altura e traço de 1 px: ampliados em
     bloco, o OCR lê "12" como "fiz". Os glifos são isolados da moldura,
@@ -107,12 +186,21 @@ def short_code_ocr(image, field, cfg):
     bounds = area.point(lambda v: 255 if dark(v) else 0).getbbox()
     if not bounds:
         return ""
+    exact = glyph_text(area)
+    if exact is not None:
+        pattern = r"[0-9]+(?:,[0-9]+)?" if field == "quantidade" else (
+            r"[0-9]+[A-Z]?" if field in ("filial", "filial_nf") else r"[0-9]+")
+        if exact == "" or re.fullmatch(pattern, exact):
+            return exact
     l, t, r, b = bounds
     glyphs = area.crop((max(l-1, 0), max(t-1, 0), min(r+1, area.width), min(b+1, area.height)))
     # Campo desabilitado ou captura comprimida deixa o texto cinza.
     glyphs = ImageOps.autocontrast(glyphs)
     letter = field in ("filial", "filial_nf")
+    alphabet = "0123456789" + ("ABCDEFGHIJKLMNOPQRSTUVWXYZ" if letter else "")
     pattern = r"[0-9]+[A-Z]?" if letter else r"[0-9]+"
+    if field == "quantidade":
+        alphabet, pattern = "0123456789,", r"[0-9]+(?:,[0-9]+)?"
     votes = Counter()
     observations = []
     for scale, resample, threshold in ((6, Image.Resampling.BICUBIC, 150),
@@ -123,7 +211,7 @@ def short_code_ocr(image, field, cfg):
         zoom = glyphs.resize((glyphs.width*scale, glyphs.height*scale), resample)
         zoom = zoom.point(lambda v: 0 if v < threshold else 255).filter(ImageFilter.MinFilter(3))
         raw = recognize(ImageOps.expand(zoom, border=20, fill=255), cfg, layout=7,
-                        whitelist="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                        whitelist=alphabet)
         text = re.sub(r"\s", "", raw).upper()
         observations.append(text[:12])
         if not text:
@@ -484,7 +572,17 @@ class Desktop:
         if any(s in cls for s in ("edit", "combo", "memo", "mask")):
             # WM_GETTEXT também lê controles nativos de outro processo.
             return self.native.text(child).strip()
-        image = self.grab(box)
+        if screen == "itens" and field in ("produto", "quantidade"):
+            # O código do produto é alinhado à direita e, no GraphOn, o último
+            # dígito passa da caixa calibrada; a moldura do edit limita a leitura.
+            l, t, r, b = box
+            image = self.grab((l, t, r+8 if field == "produto" else r+4, b))
+            value = short_code_ocr(image, field, self.cfg)
+            if not value.startswith("OCR ["):
+                return value
+            image = self.grab(box)
+        else:
+            image = self.grab(box)
         if field == "pedido":
             return order_number_ocr(image, self.cfg)
         if field == "contador":
@@ -499,7 +597,9 @@ class Desktop:
         if field == "obs2":
             return free_text_ocr(image, self.cfg)
         if field in ("filial", "filial_nf", "tipo_venda"):
-            return short_code_ocr(image, field, self.cfg)
+            value = short_code_ocr(image, field, self.cfg)
+            if not value.startswith("OCR ["):
+                return value
         text = recognize(image.resize((image.width*3, image.height*3)), self.cfg, layout=7)
         result = read_ocr_field(field, text)
         if field in {"transportadora", "contador"} and not re.fullmatch(r"[0-9]+", result):
