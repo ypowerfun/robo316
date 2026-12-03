@@ -5,11 +5,13 @@ from pathlib import Path
 import os
 
 
-def recognize(image, config, layout=6, timeout=30, *, tsv=False):
+def recognize(image, config, layout=6, timeout=30, *, tsv=False, whitelist=None):
     model_dir = Path(__file__).resolve().parent / "runtime/tessdata"
     if (model_dir / (config["idioma_ocr"] + ".traineddata")).is_file():
         from tesserocr import PyTessBaseAPI
         with PyTessBaseAPI(path=str(model_dir), lang=config["idioma_ocr"], psm=layout) as api:
+            if whitelist:
+                api.SetVariable("tessedit_char_whitelist", whitelist)
             api.SetImage(image)
             if not tsv:
                 return api.GetUTF8Text().strip()
@@ -23,7 +25,8 @@ def recognize(image, config, layout=6, timeout=30, *, tsv=False):
     image.save(data, format="PNG")
     try:
         result = subprocess.run(
-            [executable, "stdin", "stdout", "-l", config["idioma_ocr"], "--psm", str(layout)] + (["tsv"] if tsv else []),
+            [executable, "stdin", "stdout", "-l", config["idioma_ocr"], "--psm", str(layout)]
+            + (["-c", "tessedit_char_whitelist=" + whitelist] if whitelist else []) + (["tsv"] if tsv else []),
             input=data.getvalue(), capture_output=True, timeout=timeout,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

@@ -72,6 +72,74 @@ def text_key(value):
     return re.sub(r"[^A-Z0-9]", "", normalized(value))
 
 
+CODE_DIGITS = str.maketrans({"O": "0", "D": "0", "Q": "0", "I": "1", "L": "1", "T": "1",
+                             "Z": "2", "S": "5", "B": "8", "G": "6"})
+
+
+def short_code_ocr(image, field, cfg):
+    """Lê códigos curtos do cabeçalho (filial, filial NF, tipo de venda).
+
+    No GraphOn os dígitos têm 8 px de altura e traço de 1 px: ampliados em
+    bloco, o OCR lê "12" como "fiz". Os glifos são isolados da moldura,
+    ampliados com suavização, binarizados e engrossados antes da leitura.
+    """
+    from PIL import Image, ImageFilter, ImageOps
+    from collections import Counter
+    gray = image.convert("L")
+    w, h = gray.size
+    if w < 6 or h < 6:
+        return ""
+    dark = lambda v: v < 200
+    px = gray.load()
+    # Linhas e colunas da moldura (relevo cinza) delimitam a área do texto,
+    # mesmo quando a janela remota desloca o campo em alguns pixels.
+    rows = [y for y in range(h) if sum(dark(px[x, y]) for x in range(w)) > w*0.75]
+    y1 = max([y+1 for y in rows if y < h//2], default=0)
+    y2 = min([y for y in rows if y >= h//2], default=h)
+    # As colunas são medidas só entre as linhas da moldura: o rótulo acima
+    # do campo não pode fazer um dígito "1" parecer borda.
+    cols = [x for x in range(w) if sum(dark(px[x, y]) for y in range(y1, y2)) > (y2-y1)*0.85]
+    x1 = max([x+1 for x in cols if x < w//2], default=0)
+    x2 = min([x for x in cols if x >= w//2], default=w)
+    if x2 - x1 < 3 or y2 - y1 < 3:
+        return ""
+    area = gray.crop((x1, y1, x2, y2))
+    bounds = area.point(lambda v: 255 if dark(v) else 0).getbbox()
+    if not bounds:
+        return ""
+    l, t, r, b = bounds
+    glyphs = area.crop((max(l-1, 0), max(t-1, 0), min(r+1, area.width), min(b+1, area.height)))
+    # Campo desabilitado ou captura comprimida deixa o texto cinza.
+    glyphs = ImageOps.autocontrast(glyphs)
+    letter = field in ("filial", "filial_nf")
+    pattern = r"[0-9]+[A-Z]?" if letter else r"[0-9]+"
+    votes = Counter()
+    observations = []
+    for scale, resample, threshold in ((6, Image.Resampling.BICUBIC, 150),
+                                       (8, Image.Resampling.BICUBIC, 150),
+                                       (6, Image.Resampling.LANCZOS, 150),
+                                       (8, Image.Resampling.LANCZOS, 150),
+                                       (10, Image.Resampling.BICUBIC, 190)):
+        zoom = glyphs.resize((glyphs.width*scale, glyphs.height*scale), resample)
+        zoom = zoom.point(lambda v: 0 if v < threshold else 255).filter(ImageFilter.MinFilter(3))
+        raw = recognize(ImageOps.expand(zoom, border=20, fill=255), cfg, layout=7,
+                        whitelist="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        text = re.sub(r"\s", "", raw).upper()
+        observations.append(text[:12])
+        if not text:
+            continue
+        # Só o último caractere de filial pode ser letra (ex.: 2U, 4E).
+        head, tail = (text[:-1], text[-1]) if letter else (text, "")
+        value = head.translate(CODE_DIGITS) + tail
+        if letter and len(text) == 1:
+            value = text.translate(CODE_DIGITS)
+        if re.fullmatch(pattern, value):
+            votes[value] += 1
+            if votes[value] == 2:
+                return value
+    return "OCR [" + " / ".join(observations) + "]"
+
+
 def order_number_ocr(image, cfg):
     """Lê o Nº Pedido alinhado à direita, preservando os dígitos em negrito."""
     from PIL import Image, ImageOps
@@ -430,6 +498,8 @@ class Desktop:
             return customer_field_ocr(image, field, self.cfg)
         if field == "obs2":
             return free_text_ocr(image, self.cfg)
+        if field in ("filial", "filial_nf", "tipo_venda"):
+            return short_code_ocr(image, field, self.cfg)
         text = recognize(image.resize((image.width*3, image.height*3)), self.cfg, layout=7)
         result = read_ocr_field(field, text)
         if field in {"transportadora", "contador"} and not re.fullmatch(r"[0-9]+", result):
