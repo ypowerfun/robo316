@@ -123,6 +123,10 @@ try {
         Write-Host "OCR: $($report.ocr)"
     }
 
+    Step 'Escala de exibição do AppController'
+    # Com o Windows em 125%/150%, o AppController passa a mostrar a 316 em 100%, como no computador calibrado.
+    & $Python -E -s (Join-Path $App 'escala_windows.py')
+
     Step 'Resultado'
     $warnings = @($report.avisos)
     foreach ($warning in $warnings) { Write-Host "Aviso: $warning" -ForegroundColor Yellow }

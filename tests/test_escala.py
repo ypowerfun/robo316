@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -73,6 +74,87 @@ class CalibracaoGuiada(unittest.TestCase):
             text = (ROOT / name).read_text(encoding="utf-8")
             self.assertLess(text.index("usar_runtime.ensure()"), text.index("\nimport argparse")
                             if "\nimport argparse" in text else text.index("\nimport json"), name)
+
+
+FIXTURES = Path(__file__).with_name("fixtures")
+OCR = shutil.which("tesseract") or (ROOT / "runtime/tessdata/eng.traineddata").exists()
+
+
+def enlarge(image, factor):
+    # Simula o Windows ampliando o AppController (125%, 150%...).
+    from PIL import Image
+    return image.resize((round(image.width*factor), round(image.height*factor)), Image.Resampling.BILINEAR)
+
+
+class CompatibilidadeDoAppController(unittest.TestCase):
+    def test_valor_de_layers(self):
+        from escala_windows import layer_value
+        self.assertEqual(layer_value(""), "~ HIGHDPIAWARE")
+        self.assertEqual(layer_value("~ DPIUNAWARE RUNASADMIN"), "~ HIGHDPIAWARE RUNASADMIN")
+        self.assertEqual(layer_value("~ HIGHDPIAWARE"), "~ HIGHDPIAWARE")
+
+
+@unittest.skipUnless(OCR, "OCR indisponível")
+class LeituraNaJanelaAmpliada(unittest.TestCase):
+    def setUp(self):
+        from input_reader import settings
+        self.cfg, self.flow = settings(), workflow()
+
+    def test_codigos_confirmados_pelo_valor_digitado(self):
+        from decimal import Decimal
+        from PIL import Image
+        from detector import short_code_ocr
+        with Image.open(FIXTURES/"cabecalho_codigos_graphon.png") as image:
+            header = image.convert("RGB")
+        with Image.open(FIXTURES/"itens_qtde_50.png") as image:
+            items = image.convert("RGB")
+        fields = self.flow["telas"]
+        cases = [(header, fields["cabecalho"]["campos"]["filial"], (200, 58), 0, "filial", "12"),
+                 (items, fields["itens"]["campos"]["produto"], (0, 112), 8, "produto", "135975"),
+                 (items, fields["itens"]["campos"]["quantidade"], (0, 112), 4, "quantidade",
+                  lambda v: Decimal(v.replace(",", ".")) == 50)]
+        for factor in (1.25, 1.5):
+            for image, (l, t, r, b), (ox, oy), ext, name, expect in cases:
+                with self.subTest(factor=factor, field=name):
+                    big = enlarge(image, factor)
+                    box = [round(v*factor) for v in (l-ox, t-oy, r-ox+ext, b-oy)]
+                    value = short_code_ocr(big.crop(box), name, self.cfg, scale=factor, expect=expect)
+                    self.assertTrue(value == expect or callable(expect) and expect(value), value)
+                    other = "13" if name == "filial" else "135976" if name == "produto" else None
+                    if other:
+                        self.assertNotEqual(short_code_ocr(big.crop(box), name, self.cfg, scale=factor,
+                                                           expect=other), other)
+
+    def test_confirmacao_e_recibo_ampliados(self):
+        from PIL import Image
+        from cloud_desktop316 import painted_confirmation, painted_receipt
+        rules = self.flow["dialogos"]
+        choices = {k: rules[k] for k in ("frete", "gravar", "frete_gratuito")}
+        with Image.open(FIXTURES/"recibo_bloqueado.png") as image:
+            surface = Image.new("RGB", (900, 590), "white")
+            surface.paste(image, (300, 125))
+        for factor in (1.25, 1.5):
+            for name, kind in (("confirmacao_gravar.png", "gravar"), ("frete_gratuito.png", "frete_gratuito")):
+                with self.subTest(factor=factor, fixture=name), Image.open(FIXTURES/name) as image:
+                    dialog = painted_confirmation(enlarge(image.convert("RGB"), factor), (0, 0), 1, choices,
+                                                  self.cfg, factor)
+                    self.assertEqual(dialog.kind, kind)
+                    self.assertAlmostEqual(dialog.yes_point[1]/factor, 105, delta=2)
+            with self.subTest(factor=factor, fixture="recibo"):
+                dialog = painted_receipt(enlarge(surface, factor), (0, 0), 1, self.cfg, factor)
+                self.assertEqual(dialog.kind, "recibo")
+                self.assertAlmostEqual(dialog.ok_point[0]/factor, 449, delta=2)
+
+    def test_grade_ampliada(self):
+        from decimal import Decimal
+        from grade_itens import contains_item
+        from test_grade_itens import grade
+        for factor in (1.25, 1.5):
+            big = enlarge(grade(), factor)
+            with self.subTest(factor=factor):
+                self.assertTrue(contains_item(big, 3, "100106", Decimal(1), self.cfg, factor))
+                self.assertTrue(contains_item(big, 2, "100102", Decimal(2), self.cfg, factor))
+                self.assertFalse(contains_item(big, 3, "100106", Decimal(2), self.cfg, factor))
 
 
 if __name__ == "__main__":

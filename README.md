@@ -94,7 +94,11 @@ O perfil inicial foi montado pelos prints da rotina PCSIS316 versão 38.0.09.150
 
 O painel ocupa 320 pixels ao lado da 316 quando há espaço. Durante o lote a rotina pode ficar à frente do painel, deixando os campos visíveis para leitura. O painel acompanha a movimentação da janela, pode restaurá-la se estiver maximizada e reposicioná-la horizontalmente. A leitura e os cliques usam regiões relativas à janela.
 
-Quando a janela da 316 tem outro tamanho que o perfil calibrado (por exemplo, a escala de exibição do Windows em 125% ou 150% em outro computador), o robô ajusta as regiões proporcionalmente e registra a escala no log. Não é preciso calibrar nesse caso. A calibração só é pedida quando a janela muda de proporção (outro tema ou outra versão do WinThor).
+Em outro computador não é preciso calibrar. Ao clicar em **Iniciar pedido**, o robô mede a janela da 316 e confere a escala de exibição do Windows (125%, 150%...). Com a janela maior que o perfil, as regiões de leitura e clique, as caixas de confirmação, o recibo, o botão Terceiro e a grade de itens são ajustados na mesma proporção, e cada código digitado (cliente, filial, produto, quantidade) é confirmado pelo próprio valor esperado. O log registra o evento **escala da janela** com o tamanho medido e a ampliação.
+
+Quando o Windows amplia o AppController, o robô também o configura (somente para o usuário atual) para mostrar a 316 em 100%, igual ao computador calibrado, e avisa no painel: feche e abra o AppController uma vez depois do lote. O instalador faz o mesmo ajuste quando os monitores não estão em 100%. Para desfazer, em Propriedades do AppController.exe > Compatibilidade > Alterar configurações de DPI alto, desmarque "Substituir o comportamento de escala de DPI alta".
+
+A calibração manual só é pedida se a janela mudar de proporção (outro tema ou outra versão do WinThor).
 
 Para calibrar, clique em **Calibrar telas…** no painel, abra `Calibrar 316.cmd` na pasta do aplicativo ou use o atalho **Calibrar telas da 316** no menu Iniciar. O console guia as quatro telas na ordem (seleção, cabeçalho, itens e total): ele mostra o tamanho de cada janela aberta, avisa as telas que o ajuste automático já cobre e permite pular qualquer uma. O console sempre usa o Python do aplicativo, mesmo que `calibrar.py` seja aberto com outro Python do computador. Para calibrar uma tela específica:
 

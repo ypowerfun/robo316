@@ -445,6 +445,9 @@ class Panel:
                 self.root.after(650, self.dock)
                 continue
             if kind == "log":
+                if data["evento"] == "escala da janela" and data.get("aviso"):
+                    self.status.set(data["aviso"])
+                    continue
                 if data["evento"] == "pedido na fila":
                     self.queue_progress = f"{data['indice_pedido']}/{data['total_pedidos']} · "
                 stage = ("Aguardando " + data["etapa"] if data["evento"] == "aguardando"
@@ -482,6 +485,8 @@ class Panel:
                                      "\"Conferir pedidos pendentes…\" no painel.")
                     if data["erro"]:
                         lines.append(data["erro"])
+                    if data.get("aviso"):
+                        lines.append(data["aviso"])
                     lines.append(f"Log: {data['log']}")
                     info = "\n\n".join(lines)
                     self.status.set(lines[0])

@@ -42,33 +42,37 @@ def dialog_kind(message, rules):
     return "carregando" if loading_text(message) else ""
 
 
-def painted_confirmation(image, origin, hwnd, phrases, cfg):
-    """Confere a pergunta e o rótulo dentro dos botões desenhados pelo WinThor."""
+def painted_confirmation(image, origin, hwnd, phrases, cfg, scale=1.0):
+    """Confere a pergunta e o rótulo dentro dos botões desenhados pelo WinThor.
+
+    scale: ampliação da janela pelo Windows; as medidas dos botões acompanham.
+    """
     from PIL import Image
     gray = image.convert("L")
     width, height = gray.size
+    S = lambda v: round(v*scale)
     edges = gray.point(lambda v: 1 if v <= 145 else 0).tobytes()
     # As bordas inferiores dos botões Sim e Não formam dois segmentos vizinhos.
     # Usar as bordas permite que o aviso abra em qualquer posição no monitor.
-    button_edge = re.compile(rb"(?<!\x01)\x01{59,85}(?!\x01)")
+    button_edge = re.compile(rb"(?<!\x01)\x01{%d,%d}(?!\x01)" % (S(59), S(85)))
     def line(box):
         crop = gray.crop(box)
-        zoom = crop.resize((crop.width * 4, crop.height * 4), Image.Resampling.LANCZOS)
+        zoom = crop.resize((round(crop.width*4/scale), round(crop.height*4/scale)), Image.Resampling.LANCZOS)
         return normalized(recognize(zoom, cfg, layout=7))
     expected = {normalized(phrase).replace(" ", ""): (kind, phrase) for kind, phrase in phrases.items()}
-    for y in range(79, height):
+    for y in range(S(79), height):
         row = edges[y * width:(y + 1) * width]
         runs = [m.span() for m in button_edge.finditer(row)]
         for (left, end), (start, right) in zip(runs, runs[1:]):
-            if not (2 <= start - end <= 15 and abs((end - left) - (right - start)) <= 7):
+            if not (2 <= start - end <= S(15) and abs((end - left) - (right - start)) <= S(7)):
                 continue
             mid = (left + end) // 2
-            if line((mid-18, y-18, mid+18, y-4)) != "SIM":
+            if line((mid-S(18), y-S(18), mid+S(18), y-S(4))) != "SIM":
                 continue
             x0, y0 = origin
-            rect = (x0+left, y0+y-79, x0+right+36, y0+y+1)
-            yes, no = (x0+mid, y0+y-12), (x0+(start+right)//2, y0+y-12)
-            prompt = line((left+3, y-79, right+39, y-52))
+            rect = (x0+left, y0+y-S(79), x0+right+S(36), y0+y+1)
+            yes, no = (x0+mid, y0+y-S(12)), (x0+(start+right)//2, y0+y-S(12))
+            prompt = line((left+S(3), y-S(79), right+S(39), y-S(52)))
             prompt = prompt.replace(" ", "").rstrip("?").replace("ALTERAR0TIPO", "ALTERAROTIPO")
             prompt = prompt.replace("GRAVAR0PEDIDO", "GRAVAROPEDIDO")
             if prompt in expected:
@@ -78,8 +82,8 @@ def painted_confirmation(image, origin, hwnd, phrases, cfg):
             for kind, phrase in phrases.items():
                 if kind != "frete_gratuito":
                     continue
-                for top in (y-60, y-62, y-58):
-                    band = line((max(0, left-57), top, min(width, right+39), top+14))
+                for top in (y-S(60), y-S(62), y-S(58)):
+                    band = line((max(0, left-S(57)), top, min(width, right+S(39)), top+S(14)))
                     if free_freight_prompt(band, {kind: phrase}):
                         return Dialog(hwnd, rect, kind, phrase, yes, no_point=no)
     return None
@@ -136,32 +140,37 @@ def stock_confirmation(image, phrases, cfg):
             read(negative, button=True, layout=8) in {"NAO", "NEO"})
 
 
-def painted_receipt(image, origin, hwnd, cfg):
+def painted_receipt(image, origin, hwnd, cfg, scale=1.0):
     """Lê a frase e o OK no mesmo quadro de Informação da 316."""
     from PIL import Image
     gray = image.convert("L")
     width, height = gray.size
-    dark = gray.point(lambda v: int(v <= 145)).tobytes()
-    edge = re.compile(rb"(?<!\x01)\x01{58,95}(?!\x01)")
-    for y in range(78, height):
+    S = lambda v: round(v*scale)
+    # Ampliada pelo Windows, a borda de 1 px fica cinza e um pouco mais larga.
+    limit = 145 if abs(scale-1) <= 0.02 else 170
+    dark = gray.point(lambda v: int(v <= limit)).tobytes()
+    edge = re.compile(rb"(?<!\x01)\x01{%d,%d}(?!\x01)" % (S(58), S(95)))
+    for y in range(S(78), height):
         row = dark[y*width:(y+1)*width]
         for run in edge.finditer(row):
             left, right = run.span()
-            if sum(dark[(y-i)*width+right-1] for i in range(1,17)) < 14:
+            columns = (right-1,) if limit == 145 else (right-1, right-2)
+            if max(sum(dark[(y-i)*width+x] for i in range(1, S(17))) for x in columns) < S(14):
                 continue
             middle = (left + right) // 2
-            label = gray.crop((middle-14, y-21, middle+14, y-4)).resize((112,68), Image.Resampling.LANCZOS)
+            label = gray.crop((middle-S(14), y-S(21), middle+S(14), y-S(4))).resize((112,68), Image.Resampling.LANCZOS)
             if normalized(recognize(label, cfg, layout=7)).strip("._ ") != "OK":
                 continue
             # Na janela publicada, a primeira linha começa à direita do ícone
             # de informação e acima da segunda linha (a posição comercial).
-            box = (max(0, middle-91), y-79, min(width, middle+146), y-59)
+            box = (max(0, middle-S(91)), y-S(79), min(width, middle+S(146)), y-S(59))
             line = gray.crop(box)
-            text = recognize(line.resize((line.width*4, line.height*4), Image.Resampling.LANCZOS), cfg, layout=7)
+            zoom = (round(line.width*4/scale), round(line.height*4/scale))
+            text = recognize(line.resize(zoom, Image.Resampling.LANCZOS), cfg, layout=7)
             if SAVED_NUMBER.fullmatch(normalized(text).strip(" .")):
                 x0, y0 = origin
                 return Dialog(hwnd, (x0+box[0], y0+box[1], x0+box[2], y0+y+1),
-                              "recibo", text, ok_point=(x0+middle, y0+y-12))
+                              "recibo", text, ok_point=(x0+middle, y0+y-S(12)))
     return None
 
 
@@ -597,14 +606,14 @@ class CloudDesktop(Desktop):
                     self.dialog_cache = (stamp, located)
                     return located
             if reading_receipt and kind not in ("bloqueios", "carregando"):
-                located = painted_receipt(image, bounds[:2], h, self.cfg)
+                located = painted_receipt(image, bounds[:2], h, self.cfg, self.scale_of())
                 if located:
                     self.dialog_cache = (stamp, located)
                     return located
             if (awaiting_save or separate and image.width <= 360 or "GRATUITO" in hint or
                     "ENTREGA" in hint and ("DESEJ" in hint or "ALTERAR" in hint)):
                 choices = {key: rules[key] for key in ("frete", "gravar", "frete_gratuito")}
-                located = painted_confirmation(image, bounds[:2], h, choices, self.cfg)
+                located = painted_confirmation(image, bounds[:2], h, choices, self.cfg, self.scale_of())
                 if located:
                     self.dialog_cache = (stamp, located)
                     return located
@@ -769,7 +778,7 @@ class CloudDesktop(Desktop):
             raise Loading("Aguardando a posição da janela do recibo.")
         image = grab(box)
         rules = self.flow["dialogos"]
-        located = painted_receipt(image, box[:2], proxy, self.cfg)
+        located = painted_receipt(image, box[:2], proxy, self.cfg, self.scale_of())
         if located:
             message, ok = located.message, located.ok_point
             number_point = (located.rect[2]-24, located.rect[1]+10)
@@ -854,7 +863,7 @@ class CloudDesktop(Desktop):
             image = grab(current.rect)
             if targeted_yes:
                 phrase = self.flow["dialogos"][current.kind]
-                located = painted_confirmation(image, (l,t), current.hwnd, {current.kind: phrase}, self.cfg)
+                located = painted_confirmation(image, (l,t), current.hwnd, {current.kind: phrase}, self.cfg, self.scale_of())
                 if located:
                     self.modal_text(current)
                     return located.no_point if accepted == {"NAO"} else located.yes_point

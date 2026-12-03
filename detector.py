@@ -155,17 +155,41 @@ CODE_DIGITS = str.maketrans({"O": "0", "D": "0", "Q": "0", "I": "1", "L": "1", "
                              "Z": "2", "S": "5", "B": "8", "G": "6"})
 
 
-def short_code_ocr(image, field, cfg, *, exact_only=False):
+def confirms(expect, value):
+    """O valor lido confirma o esperado (texto exato ou critério, ex.: quantidade decimal)."""
+    if expect is None or not value:
+        return False
+    try:
+        return bool(expect(value)) if callable(expect) else value == expect
+    except (ValueError, ArithmeticError):
+        return False
+
+
+def normalized_glyphs(gray, scale):
+    """Reduz um recorte ampliado pelo Windows para a fonte de 8 px (alternativa à leitura exata)."""
+    from PIL import Image
+    w, h = round(gray.width/scale), round(gray.height/scale)
+    if w < 6 or h < 6:
+        return []
+    return [gray.resize((w, h), resample) for resample in (Image.Resampling.BOX, Image.Resampling.BILINEAR)]
+
+
+def short_code_ocr(image, field, cfg, *, exact_only=False, scale=1.0, expect=None):
     """Lê códigos curtos (filial, filial NF, tipo de venda, produto, Qtde).
 
     No GraphOn os dígitos têm 8 px de altura e traço de 1 px: ampliados em
     bloco, o OCR lê "12" como "fiz". Os glifos são isolados da moldura,
     ampliados com suavização, binarizados e engrossados antes da leitura.
+
+    Com a janela ampliada pelo Windows (scale > 1), a fonte deixa de ser exata: a
+    leitura usa as variantes do OCR em tamanho proporcional e, quando o valor
+    esperado é informado (ex.: o código digitado), aceita a variante que o confirma.
     """
     from PIL import Image, ImageFilter, ImageOps
     from collections import Counter
     gray = image.convert("L")
     w, h = gray.size
+    scaled = abs(scale - 1) > 0.02
     if w < 6 or h < 6:
         return None if exact_only else ""
     dark = lambda v: v < 200
@@ -186,13 +210,18 @@ def short_code_ocr(image, field, cfg, *, exact_only=False):
     bounds = area.point(lambda v: 255 if dark(v) else 0).getbbox()
     if not bounds:
         return ""
+    exact_pattern = r"[0-9]+(?:,[0-9]+)?" if field == "quantidade" else (
+        r"[0-9]+[A-Z]?" if field in ("filial", "filial_nf") else r"[0-9]+")
     exact = glyph_text(area)
-    if exact is not None:
-        pattern = r"[0-9]+(?:,[0-9]+)?" if field == "quantidade" else (
-            r"[0-9]+[A-Z]?" if field in ("filial", "filial_nf") else r"[0-9]+")
-        if exact == "" or re.fullmatch(pattern, exact):
+    if exact is not None and (exact == "" or re.fullmatch(exact_pattern, exact)):
+        if not scaled or confirms(expect, exact):
             return exact
-    if exact_only:
+    if scaled:
+        for small in normalized_glyphs(area, scale):
+            decoded = glyph_text(small)
+            if confirms(expect, decoded):
+                return decoded
+    if exact_only and not scaled:
         return None
     l, t, r, b = bounds
     glyphs = area.crop((max(l-1, 0), max(t-1, 0), min(r+1, area.width), min(b+1, area.height)))
@@ -205,13 +234,24 @@ def short_code_ocr(image, field, cfg, *, exact_only=False):
         alphabet, pattern = "0123456789,", r"[0-9]+(?:,[0-9]+)?"
     votes = Counter()
     observations = []
-    for scale, resample, threshold in ((6, Image.Resampling.BICUBIC, 150),
-                                       (8, Image.Resampling.BICUBIC, 150),
-                                       (6, Image.Resampling.LANCZOS, 150),
-                                       (8, Image.Resampling.LANCZOS, 150),
-                                       (10, Image.Resampling.BICUBIC, 190)):
-        zoom = glyphs.resize((glyphs.width*scale, glyphs.height*scale), resample)
-        zoom = zoom.point(lambda v: 0 if v < threshold else 255).filter(ImageFilter.MinFilter(3))
+    variants = ((6, Image.Resampling.BICUBIC, 150), (8, Image.Resampling.BICUBIC, 150),
+                (6, Image.Resampling.LANCZOS, 150), (8, Image.Resampling.LANCZOS, 150),
+                (10, Image.Resampling.BICUBIC, 190))
+    source = glyphs
+    if scaled:
+        # Na janela ampliada pelo Windows os glifos já chegam suavizados: o recorte
+        # inteiro do campo, ampliado menos e sem engrossar, preserva o 5 e o 2.
+        source = ImageOps.autocontrast(area)
+        variants = ((3, Image.Resampling.LANCZOS, None), (4, Image.Resampling.LANCZOS, 150),
+                    (3, Image.Resampling.LANCZOS, 150), (5, Image.Resampling.LANCZOS, None),
+                    (6, Image.Resampling.BICUBIC, 150))
+    for zoom_factor, resample, threshold in variants:
+        factor = zoom_factor / scale if scaled else zoom_factor
+        zoom = source.resize((max(1, round(source.width*factor)), max(1, round(source.height*factor))), resample)
+        if threshold:
+            zoom = zoom.point(lambda v: 0 if v < threshold else 255)
+            if not scaled:
+                zoom = zoom.filter(ImageFilter.MinFilter(3))
         raw = recognize(ImageOps.expand(zoom, border=20, fill=255), cfg, layout=7,
                         whitelist=alphabet)
         text = re.sub(r"\s", "", raw).upper()
@@ -224,9 +264,17 @@ def short_code_ocr(image, field, cfg, *, exact_only=False):
         if letter and len(text) == 1:
             value = text.translate(CODE_DIGITS)
         if re.fullmatch(pattern, value):
-            votes[value] += 1
-            if votes[value] == 2:
+            if confirms(expect, value):
                 return value
+            votes[value] += 1
+            if votes[value] == 2 and expect is None:
+                return value
+    if votes and expect is not None:
+        value, count = votes.most_common(1)[0]
+        if count >= 2:
+            return value
+    if exact_only:
+        return None
     return "OCR [" + " / ".join(observations) + "]"
 
 
@@ -566,10 +614,22 @@ class Desktop:
     def note_scale(self, screen, scale, size):
         # Registrar uma vez por tela o ajuste automático do perfil (escala do Windows).
         noted = self.__dict__.setdefault("noted_scales", {})
-        if scale != (1.0, 1.0) and noted.get(screen) != scale:
+        self.current_scale = scale
+        if noted.get(screen) != scale:
             noted[screen] = scale
-            self.waiting(f"perfil de {screen} ajustado à janela {size[0]}x{size[1]} "
-                         f"(escala {scale[0]:.2f} x {scale[1]:.2f})")
+            if scale != (1.0, 1.0):
+                self.waiting(f"perfil de {screen} ajustado à janela {size[0]}x{size[1]} "
+                             f"(escala {scale[0]:.2f} x {scale[1]:.2f})")
+
+    def scale_of(self, screen=None):
+        """Escala horizontal da tela (1.0 no tamanho calibrado)."""
+        noted = self.__dict__.get("noted_scales", {})
+        scale = noted.get(screen) if screen else self.__dict__.get("current_scale")
+        return (scale or (1.0, 1.0))[0]
+
+    def expected_value(self, field):
+        # Valor digitado ou da base: confirma a leitura quando a fonte não é exata.
+        return self.__dict__.get("expected", {}).get(field)
 
     @staticmethod
     def grab(box):
@@ -597,17 +657,23 @@ class Desktop:
         if any(s in cls for s in ("edit", "combo", "memo", "mask")):
             # WM_GETTEXT também lê controles nativos de outro processo.
             return self.native.text(child).strip()
+        scale, expect = self.scale_of(screen), self.expected_value(field)
         if screen == "itens" and field in ("produto", "quantidade"):
             # O código do produto é alinhado à direita e, no GraphOn, o último
             # dígito passa da caixa calibrada; a moldura do edit limita a leitura.
             l, t, r, b = box
-            image = self.grab((l, t, r+8 if field == "produto" else r+4, b))
-            value = short_code_ocr(image, field, self.cfg)
+            image = self.grab((l, t, r+round((8 if field == "produto" else 4)*scale), b))
+            value = short_code_ocr(image, field, self.cfg, scale=scale, expect=expect)
             if not value.startswith("OCR ["):
                 return value
             image = self.grab(box)
         else:
             image = self.grab(box)
+        if field in ("cliente", "transportadora") and abs(scale-1) > 0.02:
+            # Janela ampliada pelo Windows: a moldura entra no recorte do OCR comum.
+            value = short_code_ocr(image, field, self.cfg, scale=scale, expect=expect)
+            if value and not value.startswith("OCR ["):
+                return value
         if field == "pedido":
             return order_number_ocr(image, self.cfg)
         if field == "contador":
@@ -622,7 +688,7 @@ class Desktop:
         if field == "obs2":
             return free_text_ocr(image, self.cfg)
         if field in ("filial", "filial_nf", "tipo_venda"):
-            value = short_code_ocr(image, field, self.cfg)
+            value = short_code_ocr(image, field, self.cfg, scale=scale, expect=expect)
             if not value.startswith("OCR ["):
                 return value
         text = recognize(image.resize((image.width*3, image.height*3)), self.cfg, layout=7)
@@ -649,7 +715,7 @@ class Desktop:
         frame = self.grab(box)
         if self.foreground() != h or self.box("itens", "grade") != box:
             raise Loading("A grade mudou durante a leitura.")
-        return contains_item(frame, index, item.product, item.qty, self.cfg)
+        return contains_item(frame, index, item.product, item.qty, self.cfg, self.scale_of("itens"))
 
     def customer_snapshot(self):
         return self.form_snapshot("selecao", ("cliente", "nome", "endereco", "cnpj"))
@@ -693,7 +759,9 @@ class Desktop:
                 crop = frame.crop((l-left,t-top,r-left,b-top))
                 # Código e CNPJ na fonte fixa dos edits: leitura exata antes do OCR
                 # (o OCR trocou 9 por 3 no CNPJ e o cadastro nunca era confirmado).
-                exact = short_code_ocr(crop, "cliente", self.cfg, exact_only=True) if field in ("cliente", "cnpj") else None
+                exact = (short_code_ocr(crop, "cliente", self.cfg, exact_only=True, scale=self.scale_of(screen),
+                                        expect=self.expected_value(field))
+                         if field in ("cliente", "cnpj") else None)
                 values[field] = exact or customer_field_ocr(crop, field, self.cfg)
         if self.foreground() != h or self.mapped_box(h, screen, fields[0]) != boxes[fields[0]]:
             raise Loading("O formulário mudou durante a leitura.")
@@ -786,6 +854,13 @@ class Desktop:
             self.type_character(char)
         self.pause()
         actual = ""
+        expected = self.__dict__.setdefault("expected", {})
+        previous = expected.get(field)
+        if numeric:
+            target = Decimal(value.replace(",", "."))
+            expected[field] = lambda read: Decimal(read.replace(",", ".")) == target
+        elif field in OCR_CODE_FIELDS:
+            expected[field] = value
         def matches():
             nonlocal actual
             actual = self.read(screen, field)
@@ -802,6 +877,11 @@ class Desktop:
             self.until(matches, f"atualização do campo {field}")
         except TimeoutError as exc:
             raise RuntimeError(f"{field}: solicitado {value!r}, última leitura {actual!r}.") from exc
+        finally:
+            if previous is None:
+                expected.pop(field, None)
+            else:
+                expected[field] = previous
 
     def freight_radio(self):
         """Identifica o botão nativo ou localiza o círculo ao lado do texto no GraphOn."""
@@ -822,10 +902,16 @@ class Desktop:
         # A sessão publicada desenha os controles. Ler somente o rótulo vizinho
         # evita confundir o círculo de Gratuito ou Próprio CIF com o de Terceiro.
         from graphon import words
-        left, top = x-15, y-14
-        image = self.grab((left, top, x+67, y+15))
-        selected, cx, cy = painted_radio(image.crop((0,0,27,image.height)), x-left, y-top)
-        dot = (left+cx, top+cy)
+        # Ampliada pelo Windows, a área volta ao tamanho calibrado (82x29) antes da leitura.
+        scale = self.scale_of("cabecalho")
+        S = lambda v: round(v*scale)
+        left, top = x-S(15), y-S(14)
+        image = self.grab((left, top, x+S(67), y+S(15)))
+        if abs(scale-1) > 0.02:
+            from PIL import Image
+            image = image.resize((82, 29), Image.Resampling.LANCZOS)
+        selected, cx, cy = painted_radio(image.crop((0,0,27,image.height)), 15, 14)
+        dot = (left+S(cx), top+S(cy))
         # O contorno de foco pode atravessar as letras após selecionar o rádio.
         # Reutilizar o rótulo reconhecido apenas nesta janela, controle e posição.
         if self.freight_anchor:
@@ -836,7 +922,7 @@ class Desktop:
         label_x = cx+8
         label = image.crop((label_x, 0, image.width, image.height))
         tokens = words(label.resize((label.width*3, label.height*3)), self.cfg, layout=7)
-        matches = [(left + label_x + (a+w//2)//3, top + (b+h//2)//3)
+        matches = [(left + S(label_x + (a+w//2)//3), top + S((b+h//2)//3))
                    for text,a,b,w,h in tokens if normalized(text).strip("|.,:()[]") == "TERCEIRO"]
         if len(matches) != 1:
             raise Loading("Aguardando o rótulo Terceiro. Confira a calibração de Frete Despacho.")

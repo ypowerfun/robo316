@@ -182,12 +182,19 @@ def select_customer(ui, key):
             ui.waiting(f"cadastro do cliente {key}: {reason}")
         return False
 
-    with ui.follow_window("selecao"):
-        ui.key("selecao", "ENTER")
-        try:
-            ui.until(loaded, f"cadastro do cliente {key}", stable=True)
-        except TimeoutError as exc:
-            raise TimeoutError(f"Cliente {key} após Enter. Última leitura: {reason}.") from exc
+    # Código e CNPJ esperados confirmam a leitura quando a janela está ampliada pelo Windows.
+    expected = ui.__dict__.setdefault("expected", {})
+    expected.update(cliente=key, **({"cnpj": expected_tax} if expected_tax else {}))
+    try:
+        with ui.follow_window("selecao"):
+            ui.key("selecao", "ENTER")
+            try:
+                ui.until(loaded, f"cadastro do cliente {key}", stable=True)
+            except TimeoutError as exc:
+                raise TimeoutError(f"Cliente {key} após Enter. Última leitura: {reason}.") from exc
+    finally:
+        expected.pop("cliente", None)
+        expected.pop("cnpj", None)
 
 
 def lookup(ui, screen, key_field, key, detail_field, *, commit="ENTER"):
@@ -450,6 +457,24 @@ def execution_folder():
     return Path(os.environ.get("WINTHOR316_EXECUCOES") or ROOT / "execucoes")
 
 
+def scale_window(ui, form, report, log):
+    """Registra o tamanho da 316 e configura o AppController quando o Windows o amplia."""
+    from escala_windows import adjust
+    from graphon import profile_scale
+    l, t, r, b = form.rect
+    spec = ui.flow["telas"]["selecao" if form.screen == "selecao" else "cabecalho"]
+    scale = profile_scale(form.rect, spec["tamanho"], ui.flow["tolerancia_tamanho_px"])
+    extra = {}
+    try:
+        factor, notice = adjust(ui.gui.GetAncestor(form.hwnd, 2) or form.hwnd, form.pid)
+    except Exception as exc:  # A conferência da escala não deve impedir o lote.
+        factor, notice, extra = 1.0, "", {"falha": str(exc)}
+    log("escala da janela", tamanho=[r-l, b-t], perfil=spec["tamanho"],
+        ajuste=[round(v, 3) for v in scale] if scale else None, ampliacao_windows=factor, aviso=notice, **extra)
+    if notice:
+        report["aviso"] = notice
+
+
 def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
     if sys.platform != "win32":
         raise RuntimeError("Execute o robô no Windows com o WinThor aberto.")
@@ -490,6 +515,7 @@ def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
                                        and not ui.gui.IsChild(selected.hwnd, f.hwnd)}
                 log("janela vinculada ao lote", versao=VERSION, processo_id=selected.pid, janela=selected.hwnd,
                     selecoes_detectadas=sum(f.screen == "selecao" for f in forms))
+                scale_window(ui, selected, report, log)
                 if selected.cloud:
                     ui.attach()
                 else:
