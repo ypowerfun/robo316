@@ -409,6 +409,14 @@ def calibration_message(screen, size, profile):
             "(ou abra \"Calibrar 316.cmd\") com essa tela da 316 aberta.")
 
 
+def closed_window(exc):
+    """Erro do Windows para identificador de janela que deixou de existir (1400)."""
+    code = getattr(exc, "winerror", None)
+    if code is None and type(exc).__name__ == "error" and exc.args and isinstance(exc.args[0], int):
+        code = exc.args[0]
+    return code == 1400
+
+
 class Loading(RuntimeError):
     """Estado transitório observado durante a leitura da tela."""
 
@@ -493,6 +501,13 @@ class Desktop:
                 value = None
             except Loading as exc:
                 last_issue = str(exc)
+                value = None
+            except Exception as exc:
+                # Uma janela temporária do WinThor/AppController (ex.: "Gravando...")
+                # pode fechar entre a listagem e a medição: ler de novo.
+                if not closed_window(exc):
+                    raise
+                last_issue = "Uma janela fechou durante a leitura."
                 value = None
             now = time.monotonic()
             self.check()

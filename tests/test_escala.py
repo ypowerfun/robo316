@@ -157,5 +157,29 @@ class LeituraNaJanelaAmpliada(unittest.TestCase):
                 self.assertFalse(contains_item(big, 3, "100106", Decimal(2), self.cfg, factor))
 
 
+class JanelaFechadaDuranteALeitura(unittest.TestCase):
+    def test_erro_1400_e_lido_novamente(self):
+        # Recibo da outra máquina: (1400, 'GetWindowRect', 'O identificador da janela é inválido.')
+        class error(Exception):
+            def __init__(self, *args):
+                super().__init__(*args)
+                self.winerror = args[0]
+        ui = object.__new__(Desktop)
+        ui.cfg = {"tempo_carregamento": 5}
+        ui.check = ui.pause = lambda: None
+        ui.waiting = Mock()
+        calls = iter([error(1400, "GetWindowRect", "O identificador da janela é inválido."), "recibo"])
+        def probe():
+            value = next(calls)
+            if isinstance(value, Exception):
+                raise value
+            return value
+        self.assertEqual(ui.until(probe, "recibo"), "recibo")
+        def other():
+            raise error(5, "OpenProcess", "Acesso negado.")
+        with self.assertRaises(error):
+            ui.until(other, "recibo")
+
+
 if __name__ == "__main__":
     unittest.main()
