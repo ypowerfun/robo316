@@ -338,6 +338,8 @@ def workflow():
     l,t,r,b = header["transportadora"]
     header.setdefault("nome_transportadora", [r+30, t+2, r+274, b-2])
     flow["telas"]["itens"]["campos"].setdefault("grade", [8, 204, 575, 435])
+    # Após o F2, sem valor de frete: "Deseja alterar o frete para gratuito?" (resposta: Não).
+    flow["dialogos"].setdefault("frete_gratuito", "frete para gratuito")
     return flow
 
 
@@ -386,6 +388,12 @@ class Stopped(Exception):
 
 def normalized(value):
     return " ".join(plain(value).replace("&", "").split())
+
+
+def free_freight_prompt(message, rules):
+    """Pergunta da 316 após o F2 quando o pedido não tem valor de frete."""
+    compact = normalized(message).replace(" ", "")
+    return normalized(rules.get("frete_gratuito", "frete para gratuito")).replace(" ", "") in compact
 
 
 class Desktop:
@@ -929,6 +937,11 @@ class Desktop:
                 numbers = receipt_numbers(message, self.flow["dialogos"])
                 text = normalized(message)
                 if normalized(self.flow["dialogos"]["gravar"]) in text:
+                    return False
+                if free_freight_prompt(text, self.flow["dialogos"]):
+                    # Manter o frete informado no pedido e seguir com a gravação.
+                    self.waiting("frete gratuito: respondendo Não")
+                    self.button(h, ["Não"])
                     return False
                 if re.search(self.flow["dialogos"]["falha_recibo"], text):
                     raise RuntimeError("O WinThor informou falha ou pendência na gravação. Confira o pedido.")

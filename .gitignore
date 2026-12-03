@@ -28,6 +28,7 @@ instalador-graphon/
 !tests/fixtures/itens_campos_graphon.png
 !tests/fixtures/itens_qtde_50.png
 !tests/fixtures/itens_qtde_200.png
+!tests/fixtures/frete_gratuito.png
 !tests/fixtures/estoque_compacto.png
 !tests/fixtures/rodape_bloqueios.png
 !tests/fixtures/recibo_bloqueado.png

@@ -5,7 +5,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from detector import ActiveLoading, Covered, Desktop, Loading, ModalOpen, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
+from detector import ActiveLoading, Covered, Desktop, Loading, ModalOpen, free_freight_prompt, loading_text, normalized, painted_buttons, receipt_numbers, SAVED_NUMBER
 from graphon import cloud_form, fits, grab, screen_name, words
 from ocr import recognize
 
@@ -18,10 +18,13 @@ class Dialog:
     message: str
     yes_point: tuple | None = None
     ok_point: tuple | None = None
+    no_point: tuple | None = None
 
 
 def dialog_kind(message, rules):
     text = normalized(message)
+    if free_freight_prompt(text, rules):
+        return "frete_gratuito"
     for key in ("estoque", "frete", "gravar", "bloqueios"):
         phrases = rules[key] if key == "estoque" else [rules[key]]
         if all(normalized(p) in text for p in phrases):
@@ -62,14 +65,23 @@ def painted_confirmation(image, origin, hwnd, phrases, cfg):
             mid = (left + end) // 2
             if line((mid-18, y-18, mid+18, y-4)) != "SIM":
                 continue
+            x0, y0 = origin
+            rect = (x0+left, y0+y-79, x0+right+36, y0+y+1)
+            yes, no = (x0+mid, y0+y-12), (x0+(start+right)//2, y0+y-12)
             prompt = line((left+3, y-79, right+39, y-52))
             prompt = prompt.replace(" ", "").rstrip("?").replace("ALTERAR0TIPO", "ALTERAROTIPO")
             prompt = prompt.replace("GRAVAR0PEDIDO", "GRAVAROPEDIDO")
             if prompt in expected:
                 kind, phrase = expected[prompt]
-                x0, y0 = origin
-                rect = (x0+left, y0+y-79, x0+right+36, y0+y+1)
-                return Dialog(hwnd, rect, kind, phrase, (x0+mid, y0+y-12))
+                return Dialog(hwnd, rect, kind, phrase, yes, no_point=no)
+            # Mensagem em duas linhas: a pergunta fica na segunda, logo acima dos botões.
+            for kind, phrase in phrases.items():
+                if kind != "frete_gratuito":
+                    continue
+                for top in (y-60, y-62, y-58):
+                    band = line((max(0, left-57), top, min(width, right+39), top+14))
+                    if free_freight_prompt(band, {kind: phrase}):
+                        return Dialog(hwnd, rect, kind, phrase, yes, no_point=no)
     return None
 
 
@@ -587,9 +599,9 @@ class CloudDesktop(Desktop):
                 if located:
                     self.dialog_cache = (stamp, located)
                     return located
-            if (awaiting_save or separate and image.width <= 360 or
+            if (awaiting_save or separate and image.width <= 360 or "GRATUITO" in hint or
                     "ENTREGA" in hint and ("DESEJ" in hint or "ALTERAR" in hint)):
-                choices = {key: rules[key] for key in ("frete", "gravar")}
+                choices = {key: rules[key] for key in ("frete", "gravar", "frete_gratuito")}
                 located = painted_confirmation(image, bounds[:2], h, choices, self.cfg)
                 if located:
                     self.dialog_cache = (stamp, located)
@@ -799,7 +811,9 @@ class CloudDesktop(Desktop):
 
     def button(self, dialog, labels):
         accepted = {normalized(v) for v in labels}
-        targeted_yes = accepted == {"SIM"} and dialog.kind in ("gravar", "frete")
+        # Sim/Não localizados pela pergunta conferida dentro da mesma caixa.
+        targeted_yes = (accepted in ({"SIM"}, {"NAO"})
+                        and dialog.kind in ("gravar", "frete", "frete_gratuito"))
         target_hwnd = dialog.hwnd
         def locate(current):
             nonlocal target_hwnd
@@ -824,6 +838,8 @@ class CloudDesktop(Desktop):
                 raise RuntimeError("O diálogo remoto mudou.")
             if current.yes_point and accepted == {"SIM"}:
                 return current.yes_point
+            if current.no_point and accepted == {"NAO"}:
+                return current.no_point
             if current.hwnd != self.hwnd:
                 buttons = [c for c in self.native.descendants(current.hwnd)
                            if self.gui.IsWindowVisible(c) and "button" in self.gui.GetClassName(c).lower()
@@ -839,7 +855,7 @@ class CloudDesktop(Desktop):
                 located = painted_confirmation(image, (l,t), current.hwnd, {current.kind: phrase}, self.cfg)
                 if located:
                     self.modal_text(current)
-                    return located.yes_point
+                    return located.no_point if accepted == {"NAO"} else located.yes_point
                 # Na superfície compartilhada o texto Sim pode ser de outro
                 # controle. Só aceitar um alvo vinculado à pergunta.
                 if current.hwnd == self.hwnd:
