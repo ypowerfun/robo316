@@ -25,6 +25,17 @@ Para preparar uma atualização a partir de um clone sincronizado com o GitHub, 
 git archive --format=zip -o Atualizacao-316.zip HEAD -- ":(top,glob)*.py" windows/iniciar.pyw
 ```
 
+## Instalador para outros computadores
+
+Na pasta do aplicativo que já funciona, compile `instalador/Pedido316.iss` com o Inno Setup 6 (instruções em `instalador/LEIA-ME.txt`). O instalador leva o aplicativo, o ícone, os atalhos e, se existirem na pasta, `runtime` e `dados`. Ao final da instalação, `instalador/verificar-instalacao.ps1` confere Python 3.12 com tkinter, as bibliotecas e o Tesseract OCR e baixa somente o que faltar. O mesmo verificador está no menu Iniciar ("Verificar instalação…"), em `Verificar instalacao.cmd` e é oferecido pelo lançador quando o runtime ou uma biblioteca não é encontrado.
+
+O lançador `Pedido Automatico 316.exe` é compilado de `windows/launcher.c` com o ícone `windows/robo.ico` (16 a 256 px):
+
+```bash
+x86_64-w64-mingw32-windres -c 65001 windows/launcher.rc -O coff -o launcher.res
+x86_64-w64-mingw32-gcc -municode -mwindows -O2 -s windows/launcher.c launcher.res -o "Pedido Automatico 316.exe" -lshell32
+```
+
 ## Abrir e fazer um pedido
 
 1. Para a distribuição portátil, extraia **todo** o ZIP em uma pasta onde seu usuário possa gravar arquivos. Abra **Pedido Automatico 316.exe**. Para ter um ícone na área de trabalho, crie um atalho para esse executável.

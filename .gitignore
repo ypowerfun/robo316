@@ -37,3 +37,4 @@ instalador-graphon/
 !tests/fixtures/pedido.pdf
 !tests/fixtures/estoque_foco.png
 !tests/fixtures/estoque_cursor.png
+instalador/saida/

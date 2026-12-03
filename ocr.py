@@ -5,10 +5,38 @@ from pathlib import Path
 import os
 
 
-def recognize(image, config, layout=6, timeout=30, *, tsv=False, whitelist=None):
-    model_dir = Path(__file__).resolve().parent / "runtime/tessdata"
-    if (model_dir / (config["idioma_ocr"] + ".traineddata")).is_file():
+ROOT = Path(__file__).resolve().parent
+
+
+def tesserocr_api():
+    """PyTessBaseAPI quando o pacote e o modelo do runtime estão presentes; senão None."""
+    try:
         from tesserocr import PyTessBaseAPI
+    except ImportError:
+        return None
+    return PyTessBaseAPI
+
+
+def tesseract_executable(config):
+    """Executável do Tesseract: config.json, PATH, pasta do aplicativo ou Arquivos de Programas."""
+    executable = config.get("tesseract") or "tesseract"
+    if executable != "tesseract" or shutil.which(executable):
+        return executable
+    candidates = [ROOT / "runtime/Tesseract-OCR/tesseract.exe"]
+    for variable in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        base = os.environ.get(variable)
+        if base:
+            candidates += [Path(base) / "Tesseract-OCR/tesseract.exe", Path(base) / "Programs/Tesseract-OCR/tesseract.exe"]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return executable  # Sem Tesseract: o erro de execução orienta a instalação.
+
+
+def recognize(image, config, layout=6, timeout=30, *, tsv=False, whitelist=None):
+    model_dir = ROOT / "runtime/tessdata"
+    PyTessBaseAPI = tesserocr_api() if (model_dir / (config["idioma_ocr"] + ".traineddata")).is_file() else None
+    if PyTessBaseAPI:
         with PyTessBaseAPI(path=str(model_dir), lang=config["idioma_ocr"], psm=layout) as api:
             if whitelist:
                 api.SetVariable("tessedit_char_whitelist", whitelist)
@@ -18,9 +46,7 @@ def recognize(image, config, layout=6, timeout=30, *, tsv=False, whitelist=None)
             result = api.GetTSVText(0)
             header = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext"
             return result if result.startswith("level\t") else header + "\n" + result
-    executable = config["tesseract"]
-    if executable == "tesseract" and not shutil.which(executable):
-        executable = str(Path(os.environ.get("ProgramFiles", "")) / "Tesseract-OCR/tesseract.exe")
+    executable = tesseract_executable(config)
     data = io.BytesIO()
     image.save(data, format="PNG")
     try:

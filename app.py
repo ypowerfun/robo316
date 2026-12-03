@@ -537,10 +537,31 @@ class Panel:
             self.scan_state.set(f"Detecção: {exc}")
 
 
+ICON = Path(__file__).resolve().parent / "windows" / "robo.ico"
+
+
+def apply_icon(root):
+    """Ícone do robô na janela, nas janelas filhas e na barra de tarefas."""
+    if sys.platform != "win32" or not ICON.is_file():
+        return
+    try:
+        # O .ico traz 16 a 256 px: o Windows escolhe o tamanho da barra de título e da barra de tarefas.
+        root.iconbitmap(default=str(ICON))
+    except tk.TclError:
+        pass
+
+
 if __name__ == "__main__":
     if sys.platform == "win32":
         dpi_aware()
+        try:
+            import ctypes
+            # Antes da primeira janela: separa o painel do grupo do pythonw.exe na barra de tarefas.
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Robo316.PedidoAutomatico")
+        except (AttributeError, OSError):
+            pass
     root = tk.Tk()
+    apply_icon(root)
     if sys.platform != "win32":
         root.withdraw()
         messagebox.showerror("WinThor 316", "Use o painel no Windows. A prévia por linha de comando é multiplataforma.")

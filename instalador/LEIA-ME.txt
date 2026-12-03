@@ -1,0 +1,41 @@
+GERAR O INSTALADOR DO PEDIDO AUTOMÁTICO 316
+===========================================
+
+1. Instale o Inno Setup 6 (gratuito): https://jrsoftware.org/isdl.php
+
+2. Use a pasta do aplicativo que já funciona neste computador, aquela com
+   "Pedido Automatico 316.exe", runtime\ e dados\, depois de extrair o ZIP
+   de atualização mais recente por cima dela.
+
+3. Abra instalador\Pedido316.iss no Inno Setup e clique em Build > Compile
+   (ou Ctrl+F9). Pelo terminal:
+       "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" instalador\Pedido316.iss
+
+4. O instalador fica em instalador\saida\Instalador Pedido Automatico 316.exe.
+   Copie esse arquivo para o outro computador e execute-o (não pede
+   administrador; instala em %LOCALAPPDATA%\Programs\Pedido Automatico 316).
+
+O QUE VAI NO INSTALADOR
+- O aplicativo, o ícone e os atalhos (menu Iniciar e, se marcado, área de trabalho).
+- runtime\ (Python, bibliotecas e OCR) e dados\ (base de clientes), se existirem
+  na pasta usada para compilar. Com eles, a outra máquina não baixa nada.
+- config.json e workflow_316.json só são copiados na primeira instalação;
+  numa reinstalação a calibração e a base do outro computador são mantidas.
+- A pasta execucoes (logs e histórico de pedidos) NÃO vai no instalador.
+
+AO INSTALAR NA OUTRA MÁQUINA
+O instalador executa instalador\verificar-instalacao.ps1, que confere:
+- Python 3.12 x64 com tkinter em runtime\ (se faltar, baixa os pacotes
+  oficiais do python.org e extrai em runtime\, sem mexer em outros Pythons);
+- as bibliotecas (openpyxl, pdfplumber, pypdfium2, Pillow, pywin32, psutil, comtypes);
+- o Tesseract OCR com o idioma do config.json (se faltar, instala o Tesseract
+  da UB Mannheim em runtime\Tesseract-OCR; o Windows pode pedir confirmação);
+- a base de clientes indicada em config.json (só avisa se não existir).
+Só baixa o que estiver faltando; precisa de internet apenas nesse caso.
+O resultado fica em instalacao.log, na pasta do aplicativo.
+
+DEPOIS DE INSTALADO
+- Menu Iniciar > "Verificar instalação do Pedido Automático 316" repete a
+  verificação a qualquer momento (ou "Verificar instalacao.cmd" na pasta).
+- Se o painel não abrir por falta de algum componente, o próprio lançador
+  oferece a verificação.
