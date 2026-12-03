@@ -613,7 +613,13 @@ class CloudDesktop(Desktop):
         if not current or (current.hwnd,current.kind,current.rect) != (dialog.hwnd,dialog.kind,dialog.rect):
             if dialog.kind in ("recibo", "estoque"):
                 raise Loading("Aguardando a atualização do diálogo.")
-            raise RuntimeError("O diálogo remoto mudou.")
+            if current is None or (current.hwnd == dialog.hwnd and current.kind == "desconhecido"):
+                # O GraphOn redesenha a caixa (foco, ativação) e a releitura pode não
+                # reconhecer a pergunta. Repetir a leitura sem clicar; só uma janela
+                # diferente ou outra mensagem reconhecida encerra o lote.
+                raise Loading(f"Releitura inconclusiva da mensagem {dialog.kind}; lendo novamente.")
+            raise RuntimeError(f"O diálogo remoto mudou: {dialog.kind} {dialog.rect} → "
+                               f"{current.kind} {current.rect}.")
         return current.message
 
     def is_blocks(self, dialog):

@@ -113,3 +113,51 @@ class EstoqueCompacto(unittest.TestCase):
         ui.button(frames[0], ["Sim"])
         self.assertEqual(click.call_count, 1)
         self.assertEqual(click.call_args.args[0], frames[0].yes_point)
+
+
+@unittest.skipUnless(OCR, "OCR indisponível")
+class ConfirmacaoGravarComFoco(unittest.TestCase):
+    def test_sim_com_pontilhado_de_foco(self):
+        # Execução de 02/12 13:39: o Sim recebeu o contorno pontilhado depois
+        # da primeira leitura e a busca pelo botão ficou sem resultado.
+        from cloud_desktop316 import painted_confirmation
+        from detector import workflow
+        rules = workflow()["dialogos"]
+        with Image.open(FIXTURES/"confirmacao_gravar_foco.png") as image:
+            found = painted_confirmation(image.convert("RGB"), (443, 277), 9, {"gravar": rules["gravar"]}, settings())
+        self.assertIsNotNone(found)
+        self.assertEqual(found.kind, "gravar")
+        x, y = found.yes_point
+        self.assertTrue(497 < x < 572 and 369 < y < 395, found.yes_point)
+
+
+class ReleituraDaMensagem(unittest.TestCase):
+    """Antes do clique a mensagem é relida; o redesenho não pode encerrar o lote."""
+    def desktop(self, *readings):
+        from cloud_desktop316 import CloudDesktop
+        ui = object.__new__(CloudDesktop)
+        sequence = iter(readings)
+        ui.modal = lambda: next(sequence)
+        return ui
+
+    def test_releitura_inconclusiva_repete_sem_clicar(self):
+        from cloud_desktop316 import Dialog
+        from detector import Loading
+        asked = Dialog(9, (1, 2, 3, 4), "gravar", "Deseja realmente gravar o pedido?", (2, 3))
+        for current in (Dialog(9, (1, 2, 3, 4), "desconhecido", "Confirmagao"), None):
+            with self.subTest(current=current):
+                with self.assertRaises(Loading):
+                    self.desktop(current).modal_text(asked)
+        self.assertEqual(self.desktop(asked).modal_text(asked), asked.message)
+
+    def test_outra_janela_ou_outra_mensagem_encerra(self):
+        from cloud_desktop316 import Dialog
+        from detector import Loading
+        asked = Dialog(9, (1, 2, 3, 4), "gravar", "Deseja realmente gravar o pedido?")
+        for current in (Dialog(10, (1, 2, 3, 4), "desconhecido", "?"),
+                        Dialog(9, (1, 2, 3, 4), "frete", "Deseja alterar o tipo de entrega")):
+            with self.subTest(current=current):
+                with self.assertRaises(RuntimeError) as caught:
+                    self.desktop(current).modal_text(asked)
+                self.assertNotIsInstance(caught.exception, Loading)
+                self.assertIn("mudou", str(caught.exception))
