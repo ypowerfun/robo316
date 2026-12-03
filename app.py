@@ -15,6 +15,83 @@ from input_reader import ROOT, load_clients, read_batch, settings
 from runner import VERSION, run_batch
 
 
+
+def created_table(parent, rows):
+    """Tabela Data e Hora / Filial / Cliente / Pedido com os produtos sob o "+"."""
+    table = ttk.Treeview(parent, columns=("Filial", "Cliente", "Pedido"), show="tree headings",
+                         height=12, selectmode="extended")
+    table.heading("#0", text="Data e Hora")
+    table.column("#0", width=170, anchor="w")
+    for name, width in (("Filial", 70), ("Cliente", 100), ("Pedido", 100)):
+        table.heading(name, text=name)
+        table.column(name, width=width, anchor="center")
+    numbers = {}
+    for row in rows:
+        items = row["itens"]
+        sign = "+ " if items else "   "
+        node = table.insert("", "end", text=sign + row["data_hora"],
+                            values=(row["filial"], row["cliente"], row["numero"]))
+        numbers[node] = row["numero"]
+        for product, qty in items:
+            table.insert(node, "end", text=f"      Cód. {product}", values=("", f"Qtde {qty}", ""))
+
+    def mark(node, opened):
+        text = table.item(node, "text")
+        if text[:2] in ("+ ", "− "):
+            table.item(node, text=("− " if opened else "+ ") + text[2:])
+
+    def toggle(node):
+        if table.get_children(node):
+            opened = not table.item(node, "open")
+            table.item(node, open=opened)
+            mark(node, opened)
+
+    def click(event):
+        node = table.identify_row(event.y)
+        if node in numbers and table.identify_column(event.x) == "#0":
+            toggle(node)
+            return "break" if table.identify_element(event.x, event.y) in ("Treeitem.indicator", "indicator") else None
+        return None
+
+    table.bind("<Button-1>", click, add="+")
+    table.bind("<<TreeviewOpen>>", lambda e: mark(table.focus(), True))
+    table.bind("<<TreeviewClose>>", lambda e: mark(table.focus(), False))
+    table.bind("<Return>", lambda e: toggle(table.focus()) if table.focus() in numbers else None)
+
+    def selected_numbers():
+        chosen = []
+        for node in table.selection():
+            number = numbers.get(node) or numbers.get(table.parent(node))
+            if number and number not in chosen:
+                chosen.append(number)
+        return chosen
+
+    def copy(event=None):
+        chosen = selected_numbers()
+        if chosen:
+            table.clipboard_clear()
+            table.clipboard_append("\n".join(chosen))
+        return "break"
+
+    menu = tk.Menu(table, tearoff=False)
+    menu.add_command(label="Copiar nº do pedido", accelerator="Ctrl+C", command=copy)
+
+    def context(event):
+        node = table.identify_row(event.y)
+        if node and node not in table.selection():
+            table.selection_set(node)
+            table.focus(node)
+        if selected_numbers():
+            menu.tk_popup(event.x_root, event.y_root)
+
+    table.bind("<Button-3>", context)
+    for sequence in ("<Control-c>", "<Control-C>"):
+        table.bind(sequence, copy)
+    table.selected_numbers = selected_numbers
+    table.copy_numbers = copy
+    table.toggle = toggle
+    return table
+
 class Panel:
     def __init__(self, root):
         self.root = root
@@ -109,19 +186,18 @@ class Panel:
         win.grab_set()
         frame = ttk.Frame(win, padding=8)
         frame.pack(fill="both", expand=True)
-        table = ttk.Treeview(frame, columns=("Filial", "Cliente", "Pedido"), show="headings", height=10)
-        for name in table["columns"]:
-            table.heading(name, text=name)
-            table.column(name, width=100, anchor="center")
-        for row in rows:
-            table.insert("", "end", values=row)
+        table = created_table(frame, rows)
         scroll = ttk.Scrollbar(frame, orient="vertical", command=table.yview)
         table.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         table.pack(fill="both", expand=True)
         if not rows:
             ttk.Label(win, text="Nenhum pedido confirmado no histórico.").pack(pady=4)
+        else:
+            ttk.Label(win, text="+ mostra os produtos · Ctrl+C ou botão direito copia o nº do pedido",
+                      foreground="#555").pack(pady=(0, 2))
         ttk.Button(win, text="Fechar", command=win.destroy).pack(pady=4)
+        table.focus_set()
 
     def review_pending(self):
         """Concilia as gravações "a conferir" depois de consultar o número no WinThor."""

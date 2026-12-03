@@ -100,7 +100,7 @@ class History:
              filial TEXT, cliente TEXT)""")
         columns = {r[1] for r in db.execute("PRAGMA table_info(pedidos)")}
         with db:
-            for name in ("filial", "cliente"):
+            for name in ("filial", "cliente", "itens", "criado_em"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE pedidos ADD COLUMN {name} TEXT")
 
@@ -108,16 +108,17 @@ class History:
         return self.db.execute("SELECT estado,numero FROM pedidos WHERE chave=?", (order.identity(),)).fetchone()
 
     def pending(self, order, expected):
+        items = json.dumps([[i.product, format(i.qty.normalize(), "f")] for i in getattr(order, "items", [])])
         with self.db:
-            self.db.execute("INSERT INTO pedidos (chave, estado, numero, origem, filial, cliente) "
-                            "VALUES (?, 'a conferir', ?, ?, ?, ?)",
+            self.db.execute("INSERT INTO pedidos (chave, estado, numero, origem, filial, cliente, itens) "
+                            "VALUES (?, 'a conferir', ?, ?, ?, ?, ?)",
                             (order.identity(), expected, order.source, order.receiving_branch or order.branch,
-                             order.recipient))
+                             order.recipient, items))
 
     def created(self, order, number):
         with self.db:
-            self.db.execute("UPDATE pedidos SET estado='criado', numero=? WHERE chave=?",
-                            (number, order.identity()))
+            self.db.execute("UPDATE pedidos SET estado='criado', numero=?, criado_em=? WHERE chave=?",
+                            (number, datetime.now().astimezone().isoformat(timespec="seconds"), order.identity()))
 
 
 def select_customer(ui, key):
