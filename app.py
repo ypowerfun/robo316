@@ -442,7 +442,8 @@ class Panel:
                 else:
                     self.scan_state.set(f"Detecção: {data}")
                     self.dock_status.set(f"Detecção: {data}")
-                self.root.after(650, self.dock)
+                # Durante o lote a detecção é espaçada: o executor já acompanha a janela.
+                self.root.after(2000 if self.running else 650, self.dock)
                 continue
             if kind == "log":
                 if data["evento"] == "escala da janela" and data.get("aviso"):
@@ -581,6 +582,13 @@ if __name__ == "__main__":
             # Antes da primeira janela: separa o painel do grupo do pythonw.exe na barra de tarefas.
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Robo316.PedidoAutomatico")
         except (AttributeError, OSError):
+            pass
+        try:
+            import psutil
+            # O WinThor e o AppController têm prioridade sobre as leituras do robô
+            # (máquinas virtuais com poucos núcleos travavam a 316).
+            psutil.Process().nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+        except Exception:
             pass
     root = tk.Tk()
     apply_icon(root)

@@ -24,7 +24,18 @@ class Input(ctypes.Structure):
     _fields_ = [("kind", wt.DWORD), ("payload", Payload)]
 
 
+# Chamada antes de cada entrada (Desktop.wait_responsive): nada é enviado a um WinThor sem resposta.
+guard = None
+
+
+def hung(hwnd):
+    """O Windows considera a janela sem resposta (sem processar mensagens há 5 s)."""
+    return bool(hwnd) and bool(ctypes.windll.user32.IsHungAppWindow(wt.HWND(hwnd)))
+
+
 def send(*events):
+    if guard:
+        guard()
     array = (Input * len(events))(*events)
     if ctypes.windll.user32.SendInput(len(array), array, ctypes.sizeof(Input)) != len(array):
         raise RuntimeError("O Windows recusou a entrada. Confira o foco e o nível de permissão do WinThor.")

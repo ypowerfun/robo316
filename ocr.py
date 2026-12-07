@@ -6,6 +6,11 @@ import os
 
 
 ROOT = Path(__file__).resolve().parent
+# O Tesseract usa por padrão todos os núcleos com espera ativa (OpenMP). Em máquinas
+# virtuais com poucos núcleos, as leituras repetidas tiravam o processador do
+# AppController e o WinThor parava de responder. Uma thread por leitura basta.
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
 
 
 def tesserocr_api():
@@ -54,7 +59,8 @@ def recognize(image, config, layout=6, timeout=30, *, tsv=False, whitelist=None)
             [executable, "stdin", "stdout", "-l", config["idioma_ocr"], "--psm", str(layout)]
             + (["-c", "tessedit_char_whitelist=" + whitelist] if whitelist else []) + (["tsv"] if tsv else []),
             input=data.getvalue(), capture_output=True, timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | (BELOW_NORMAL if os.name == "nt" else 0),
+            env=dict(os.environ, OMP_THREAD_LIMIT="1"),
         )
     except FileNotFoundError as exc:
         raise ValueError("Instale o Tesseract OCR ou informe o caminho do executável em config.json.") from exc

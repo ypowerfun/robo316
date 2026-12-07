@@ -181,5 +181,35 @@ class JanelaFechadaDuranteALeitura(unittest.TestCase):
             ui.until(other, "recibo")
 
 
+class WinThorSemResposta(unittest.TestCase):
+    def ui(self, states):
+        import threading
+        ui = object.__new__(Desktop)
+        ui.cfg = {"tempo_carregamento": 5, "intervalo": 0}
+        ui.stop = threading.Event()
+        ui.gui = Mock()
+        ui.native = Mock()
+        ui.native.hung.side_effect = states
+        ui.waiting = Mock()
+        return ui
+
+    def test_comandos_esperam_o_winthor_voltar(self):
+        ui = self.ui([True, True, False])
+        ui.wait_responsive()
+        labels = [c.args[0] for c in ui.waiting.call_args_list]
+        self.assertIn("sem resposta", labels[0])
+        self.assertIn("voltou a responder", labels[1])
+
+    def test_sem_travamento_nao_atrasa(self):
+        ui = self.ui([False])
+        ui.wait_responsive()
+        ui.waiting.assert_not_called()
+
+    def test_ocr_limitado_a_uma_thread(self):
+        import ocr
+        self.assertEqual(os.environ.get("OMP_THREAD_LIMIT"), "1")
+        self.assertEqual(ocr.BELOW_NORMAL, 0x4000)
+
+
 if __name__ == "__main__":
     unittest.main()

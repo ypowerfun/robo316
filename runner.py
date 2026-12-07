@@ -457,6 +457,18 @@ def execution_folder():
     return Path(os.environ.get("WINTHOR316_EXECUCOES") or ROOT / "execucoes")
 
 
+def machine_details():
+    """Núcleos e memória da máquina (diagnóstico de travamentos em máquinas virtuais)."""
+    try:
+        import platform
+        import psutil
+        return {"nucleos": os.cpu_count(), "memoria_gb": round(psutil.virtual_memory().total / 2**30, 1),
+                "memoria_livre_gb": round(psutil.virtual_memory().available / 2**30, 1),
+                "windows": platform.version()}
+    except Exception:
+        return {}
+
+
 def scale_window(ui, form, report, log):
     """Registra o tamanho da 316 e configura o AppController quando o Windows o amplia."""
     from escala_windows import adjust
@@ -514,7 +526,7 @@ def run_batch(orders, branch, nf, cfg, stop, notify, *, bound=None):
                                        and f.hwnd != selected.hwnd and not ui.gui.IsChild(f.hwnd, selected.hwnd)
                                        and not ui.gui.IsChild(selected.hwnd, f.hwnd)}
                 log("janela vinculada ao lote", versao=VERSION, processo_id=selected.pid, janela=selected.hwnd,
-                    selecoes_detectadas=sum(f.screen == "selecao" for f in forms))
+                    selecoes_detectadas=sum(f.screen == "selecao" for f in forms), **machine_details())
                 scale_window(ui, selected, report, log)
                 if selected.cloud:
                     ui.attach()

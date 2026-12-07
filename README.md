@@ -53,6 +53,8 @@ Ao iniciar o lote, o executor confere o processo e a janela de seleção que o p
 
 A detecção consulta o processo AppController e seus auxiliares, os títulos das janelas publicadas e, quando o formulário vem desenhado dentro da sessão, a barra de título e a identificação do WinThor por OCR. O perfil visual usa a escala e os tamanhos configurados para a 316. Mantenha o cabeçalho e as caixas de confirmação visíveis durante o lote. **Detalhes da conexão** na tela de espera mostra os processos e títulos de janelas do GraphOn encontrados nesta estação.
 
+Em máquinas virtuais (VirtualBox, por exemplo), o robô e o OCR rodam com prioridade abaixo do normal e cada leitura do Tesseract usa um único núcleo, para não tirar o processador do AppController. Se o Windows marcar o WinThor como sem resposta, o robô não envia teclas nem cliques até ele voltar e registra **WinThor sem resposta** no log. Reserve ao menos 2 processadores e 4 GB de memória para a VM. O log de cada lote registra núcleos e memória da máquina.
+
 A conexão, o título publicado e o reconhecimento de um formulário dentro do menu foram exercitados com simulações locais. Confira o primeiro pedido na sessão real da sua empresa.
 
 ## Como o robô interpreta seus arquivos

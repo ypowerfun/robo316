@@ -470,6 +470,7 @@ class Desktop:
         self.cfg, self.flow, self.stop = cfg, workflow(), stop
         self.gui, self.process, self.psutil = win32gui, win32process, psutil
         self.native = wininput
+        wininput.guard = self.wait_responsive
         self.hwnd = self.pid = None
         self.other_selections = set()
         self.expected_screen = None
@@ -480,6 +481,26 @@ class Desktop:
     def check(self):
         if self.stop.is_set():
             raise Stopped("Parada solicitada.")
+
+    def wait_responsive(self):
+        """Segura teclas e cliques enquanto o WinThor/AppController não responde.
+
+        Entradas enviadas a uma janela travada ficam na fila e seriam executadas
+        depois, fora do contexto conferido pelo robô.
+        """
+        if not self.native.hung(self.gui.GetForegroundWindow()):
+            return
+        start = time.monotonic()
+        limit = float(self.cfg.get("tempo_carregamento", 120))
+        self.waiting("WinThor sem resposta: nenhum comando é enviado até ele voltar")
+        while self.native.hung(self.gui.GetForegroundWindow()):
+            self.check()
+            if time.monotonic() - start > limit:
+                raise RuntimeError(f"O WinThor ficou sem resposta por mais de {limit:.0f} s. "
+                                   "Nenhum comando foi enviado durante o travamento.")
+            self.stop.wait(0.25)
+        self.waiting(f"WinThor voltou a responder após {time.monotonic()-start:.0f} s")
+        self.pause(0.5)
 
     def pause(self, seconds=None):
         if self.stop.wait(self.cfg["intervalo"] if seconds is None else seconds):
