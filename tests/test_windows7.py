@@ -25,6 +25,18 @@ class InstaladorWindows7(unittest.TestCase):
                 self.assertTrue((WIN7 / name).is_file(), name)
         self.assertTrue((ROOT / "Calibrar 316.cmd").is_file())
 
+    def test_compila_tambem_na_pasta_do_zip(self):
+        # O ZIP de atualização não traz config.json nem workflow_316.json: o .iss usa o
+        # aplicativo instalado neste computador ou os padrões de instalador\padrao.
+        import json
+        iss = (WIN7 / "Pedido316-Win7.iss").read_text(encoding="utf-8-sig")
+        self.assertIn('Source: "{#ConfigDir}\\config.json"', iss)
+        self.assertIn('Source: "{#WorkflowDir}\\workflow_316.json"', iss)
+        for name in ("config.json", "workflow_316.json"):
+            default = json.loads((ROOT / "instalador/padrao" / name).read_text(encoding="utf-8"))
+            current = json.loads((ROOT / name).read_text(encoding="utf-8"))
+            self.assertEqual(set(default), set(current), name)
+
     def test_bibliotecas_fixadas_para_python_38(self):
         pins = dict(re.findall(r"^([A-Za-z0-9_.-]+)==(\S+)", (WIN7 / "requirements-win7.txt").read_text(),
                                re.M))

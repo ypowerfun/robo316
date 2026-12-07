@@ -1,0 +1,159 @@
+{
+  "processo": "PCSIS316.EXE",
+  "titulo_selecao": "^316\\s*-\\s*Digitar Pedido de Venda\\s*$",
+  "titulo_pedido": "^316\\s*-\\s*Digitar Pedido de Venda\\s*-\\s*T\\s*E\\s*L\\s*E\\s*M\\s*A\\s*R\\s*K\\s*E\\s*T\\s*I\\s*N\\s*G\\s*$",
+  "telas": {
+    "selecao": {
+      "tamanho": [
+        764,
+        599
+      ],
+      "campos": {
+        "cliente": [
+          17,
+          82,
+          81,
+          100
+        ],
+        "endereco": [
+          18,
+          163,
+          331,
+          180
+        ]
+      }
+    },
+    "cabecalho": {
+      "tamanho": [
+        935,
+        697
+      ],
+      "campos": {
+        "pedido": [
+          10,
+          63,
+          95,
+          82
+        ],
+        "cliente": [
+          18,
+          130,
+          93,
+          148
+        ],
+        "filial": [
+          206,
+          63,
+          228,
+          82
+        ],
+        "filial_nf": [
+          255,
+          63,
+          277,
+          82
+        ],
+        "tipo_venda": [
+          308,
+          63,
+          341,
+          82
+        ],
+        "terceiro": [
+          256,
+          374,
+          269,
+          387
+        ],
+        "transportadora": [
+          9,
+          444,
+          55,
+          463
+        ]
+      }
+    },
+    "itens": {
+      "tamanho": [
+        933,
+        695
+      ],
+      "campos": {
+        "produto": [
+          8,
+          127,
+          80,
+          147
+        ],
+        "descricao": [
+          90,
+          128,
+          357,
+          147
+        ],
+        "quantidade": [
+          558,
+          128,
+          612,
+          146
+        ],
+        "incluir": [
+          769,
+          128,
+          790,
+          147
+        ],
+        "contador": [
+          10,
+          614,
+          87,
+          633
+        ]
+      }
+    },
+    "total": {
+      "tamanho": [
+        928,
+        696
+      ],
+      "campos": {
+        "obs2": [
+          56,
+          135,
+          496,
+          152
+        ]
+      }
+    }
+  },
+  "tolerancia_tamanho_px": 12,
+  "abas": {
+    "itens": "F5",
+    "total": "F7",
+    "gravar": "F2",
+    "fechar": "F9"
+  },
+  "dialogos": {
+    "frete": "Deseja alterar o tipo de entrega",
+    "gravar": "Deseja realmente gravar o pedido",
+    "bloqueios": "Bloqueios do Pedido de venda",
+    "numero": "\\bpedido(?:\\s+de\\s+venda)?(?:\\s+(?:gravado|gerado|inclu[ií]do|criado))?(?:\\s+com\\s+sucesso)?[\\s:.,#-]*(?:(?:sob\\s+)?(?:o\\s+)?(?:n[uú]mero|n[º°o.]*)[\\s:.-]*)?(\\d{3,})\\b",
+    "fechar_recibo": [
+      "OK",
+      "Fechar"
+    ],
+    "estoque": [
+      "Estoque Insuficiente",
+      "Deseja Incluí-lo assim mesmo"
+    ],
+    "falha_recibo": "\\b(?:NAO|ERRO|FALHA|INVALIDO|CANCELADO|IMPOSSIVEL|DESEJA|CONFIRMA)\\b",
+    "recibo_final": "\\b(?:GRAVAD[OA]|GERAD[OA]|INCLUID[OA]|CRIAD[OA]|SUCESSO)\\b|\\bNUMERO (?:DO )?PEDIDO\\b|\\bPEDIDO\\s+(?:NUMERO|N[º°O.])"
+  },
+  "executaveis_menu": [
+    "PCMENU.EXE",
+    "PCMENUPRINCIPAL.EXE",
+    "WINTHOR.EXE",
+    "MENUWINTHOR.EXE",
+    "PCSISMENU.EXE"
+  ]
+}

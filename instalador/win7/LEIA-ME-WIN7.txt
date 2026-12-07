@@ -20,6 +20,12 @@ GERAR O INSTALADOR (no computador com Windows 10/11 e internet)
    Build > Compile (Ctrl+F9). Pelo terminal:
        "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" instalador\win7\Pedido316-Win7.iss
 
+   Pode compilar na pasta do ZIP de atualização: como o ZIP não traz config.json,
+   workflow_316.json nem dados\, o Inno usa os do aplicativo já instalado neste
+   computador (%LOCALAPPDATA%\Programs\Pedido Automatico 316) ou, se não houver,
+   os padrões de instalador\padrao. A janela "Compiler Output" mostra de onde
+   cada um veio. Confira a linha "dados de:" para a base de clientes ir junto.
+
 4. O instalador fica em instalador\saida\Instalador Pedido Automatico 316 - Windows 7.exe.
 
 ANTES DE INSTALAR NO WINDOWS 7

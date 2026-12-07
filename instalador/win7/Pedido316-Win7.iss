@@ -16,6 +16,36 @@
 #if !FileExists(Src + "\" + AppExe)
   #error "Pedido Automatico 316.exe não está na pasta do aplicativo. Extraia o ZIP de atualização antes de compilar."
 #endif
+; Configuração, calibração e base de clientes: da pasta onde está o .iss; se ela for
+; só o ZIP de atualização (sem config.json), do aplicativo instalado neste computador;
+; por último, os padrões de instalador\padrao.
+#define Inst GetEnv("LOCALAPPDATA") + "\Programs\Pedido Automatico 316"
+#define Padrao SourcePath + "\..\padrao"
+#if FileExists(Src + "\config.json")
+  #define ConfigDir Src
+#elif FileExists(Inst + "\config.json")
+  #define ConfigDir Inst
+#else
+  #define ConfigDir Padrao
+#endif
+#if FileExists(Src + "\workflow_316.json")
+  #define WorkflowDir Src
+#elif FileExists(Inst + "\workflow_316.json")
+  #define WorkflowDir Inst
+#else
+  #define WorkflowDir Padrao
+#endif
+#if DirExists(Src + "\dados")
+  #define DadosDir Src + "\dados"
+#elif DirExists(Inst + "\dados")
+  #define DadosDir Inst + "\dados"
+#else
+  #define DadosDir ""
+#endif
+#pragma message "config.json de: " + ConfigDir
+#pragma message "workflow_316.json de: " + WorkflowDir
+#pragma message "dados de: " + (DadosDir == "" ? "(nenhuma pasta dados encontrada)" : DadosDir)
+
 #if !FileExists(Win7 + "\runtime\python.exe")
   #error "Falta instalador\win7\runtime. Execute instalador\win7\preparar-win7.ps1 antes de compilar."
 #endif
@@ -69,16 +99,16 @@ Source: "{#Src}\instalador\verificar.py"; DestDir: "{app}\instalador"; Flags: ig
 Source: "{#Win7}\conferir-win7.py"; DestDir: "{app}\instalador\win7"; Flags: ignoreversion
 Source: "{#Win7}\LEIA-ME-WIN7.txt"; DestDir: "{app}\instalador\win7"; Flags: ignoreversion skipifsourcedoesntexist
 ; Configuração e calibração da máquina: só na primeira instalação, preservadas nas seguintes.
-Source: "{#Src}\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
-Source: "{#Src}\workflow_316.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "{#ConfigDir}\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "{#WorkflowDir}\workflow_316.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
 ; Python 3.8.10 e bibliotecas preparados por preparar-win7.ps1.
 Source: "{#Win7}\runtime\*"; DestDir: "{app}\runtime"; Excludes: "__pycache__"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Instalados em silêncio ao final, somente se faltarem.
 Source: "{#Win7}\pacotes\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "{#Win7}\pacotes\tesseract-ocr-w64-setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
-#if DirExists(Src + "\dados")
+#if DadosDir != ""
 ; Base de clientes (CNPJ FILIAIS RC.xlsx). Não substitui uma base já existente no destino.
-Source: "{#Src}\dados\*"; DestDir: "{app}\dados"; Flags: onlyifdoesntexist uninsneveruninstall recursesubdirs createallsubdirs
+Source: "{#DadosDir}\*"; DestDir: "{app}\dados"; Flags: onlyifdoesntexist uninsneveruninstall recursesubdirs createallsubdirs
 #endif
 #if DirExists(Src + "\exemplos")
 Source: "{#Src}\exemplos\*"; DestDir: "{app}\exemplos"; Flags: ignoreversion recursesubdirs createallsubdirs

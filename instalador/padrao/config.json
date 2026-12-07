@@ -1,0 +1,11 @@
+{
+  "base_clientes": "dados/CNPJ FILIAIS RC.xlsx",
+  "atalho_inicio": "F10",
+  "transportadora": "5576",
+  "tipo_venda": "10",
+  "observacao_pdf": "PEDIDO PARA ATENDER CLIENTE: {cliente} {primeiro_nome}",
+  "tesseract": "tesseract",
+  "idioma_ocr": "eng",
+  "tempo_limite": 15,
+  "intervalo": 0.15
+}
