@@ -82,6 +82,8 @@ CloseApplications=yes
 Name: "pt"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Messages]
+; O Inno usa WindowsVersionNotSupported quando OnlyBelowVersion recusa o Windows 10/11.
+WindowsVersionNotSupported=Este instalador é somente para Windows 7. Neste computador use o "Instalador Pedido Automatico 316" (Windows 10/11).
 WinVersionTooHighError=Este instalador é somente para Windows 7. Neste computador use o "Instalador Pedido Automatico 316" (Windows 10/11).
 
 [Tasks]
