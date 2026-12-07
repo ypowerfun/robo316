@@ -24,11 +24,18 @@ MODULES = {
 }
 
 
+def windows7():
+    return sys.platform == "win32" and sys.getwindowsversion()[:2] == (6, 1)
+
+
 def check():
     result = {"python": sys.version.split()[0], "executavel": sys.executable,
               "pacotes_faltando": [], "tkinter": "", "ocr": "", "avisos": []}
-    if sys.version_info[:2] != (3, 12) or sys.maxsize <= 2**32:
-        result["avisos"].append(f"Python {result['python']}: o aplicativo usa Python 3.12 de 64 bits.")
+    # Windows 7 usa o Python 3.8 do instalador próprio (instalador\win7).
+    expected = (3, 8) if windows7() else (3, 12)
+    if sys.version_info[:2] != expected or sys.maxsize <= 2**32:
+        result["avisos"].append(f"Python {result['python']}: o aplicativo usa Python "
+                                f"{expected[0]}.{expected[1]} de 64 bits neste Windows.")
     for module, package in MODULES.items():
         if sys.platform != "win32" and module in ("win32gui", "win32process", "comtypes", "psutil"):
             continue

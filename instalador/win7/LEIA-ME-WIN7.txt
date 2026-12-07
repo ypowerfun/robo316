@@ -1,0 +1,44 @@
+INSTALADOR DO PEDIDO AUTOMÁTICO 316 PARA WINDOWS 7 SP1 x64
+=========================================================
+
+Este instalador é separado do instalador do Windows 10/11 (instalador\Pedido316.iss),
+que continua igual. Ele leva junto o Python 3.8.10 (último Python oficial para o
+Windows 7), as bibliotecas em versões compatíveis, o Tesseract OCR e o Visual C++.
+No Windows 7 a instalação não usa internet nem PowerShell.
+
+GERAR O INSTALADOR (no computador com Windows 10/11 e internet)
+1. Extraia o ZIP de atualização mais recente na pasta do aplicativo que já funciona
+   (a pasta com "Pedido Automatico 316.exe" e dados\).
+
+2. Prepare os componentes do Windows 7. Abra o Prompt de Comando nessa pasta e execute:
+       powershell -ExecutionPolicy Bypass -File instalador\win7\preparar-win7.ps1
+   Ele cria instalador\win7\runtime (Python 3.8.10 + bibliotecas) e
+   instalador\win7\pacotes (Tesseract OCR e Visual C++ 2015-2019). Não altera o
+   Python nem o aplicativo deste computador. Leva alguns minutos.
+
+3. Abra instalador\win7\Pedido316-Win7.iss no Inno Setup 6 e clique em
+   Build > Compile (Ctrl+F9). Pelo terminal:
+       "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" instalador\win7\Pedido316-Win7.iss
+
+4. O instalador fica em instalador\saida\Instalador Pedido Automatico 316 - Windows 7.exe.
+
+ANTES DE INSTALAR NO WINDOWS 7
+- Windows 7 SP1 64 bits.
+- Atualização KB2533623 (ou KB3063858). O instalador confere e avisa se faltar.
+  Com o Windows Update em dia ela já está instalada.
+- Na instalação, o Windows pode pedir confirmação de administrador para o
+  Visual C++ e para o Tesseract OCR. Confirme as duas.
+
+AO INSTALAR
+- Instala em %LOCALAPPDATA%\Programs\Pedido Automatico 316.
+- Instala o Visual C++ 2015-2019 somente se faltar.
+- Instala o Tesseract OCR em runtime\Tesseract-OCR somente se faltar.
+- Confere Python, bibliotecas e OCR e avisa só se algo faltar.
+- config.json e workflow_316.json só são copiados na primeira instalação.
+
+DEPOIS DE INSTALADO
+- Menu Iniciar > "Verificar instalação do Pedido Automático 316" repete a conferência.
+- Menu Iniciar > "Calibrar telas da 316", se a janela mudar de formato.
+- Deixe a escala de exibição do Windows 7 em 100% (padrão), igual ao computador calibrado.
+- Para atualizar o robô: extraia o ZIP de atualização na pasta instalada, como no
+  Windows 10/11. O runtime do Windows 7 é mantido.

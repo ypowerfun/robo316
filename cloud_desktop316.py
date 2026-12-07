@@ -1,4 +1,5 @@
 """Operação dentro da janela publicada pelo AppController na sessão do usuário."""
+from __future__ import annotations  # Anotações como list[...] também no Python 3.8 (Windows 7).
 import os
 import re
 import time

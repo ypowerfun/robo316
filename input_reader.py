@@ -1,4 +1,5 @@
 """Leitura de lotes de transferência para o WinThor 316."""
+from __future__ import annotations  # Anotações como list[...] também no Python 3.8 (Windows 7).
 import argparse
 import csv
 import hashlib
@@ -139,7 +140,8 @@ class Order:
         source = Path(self.source).resolve()
         guest_input = os.environ.get("WINTHOR316_ENTRADA")
         host_input = os.environ.get("WINTHOR316_ENTRADA_HOST")
-        if guest_input and host_input and source.is_relative_to(guest_input):
+        # Path.is_relative_to não existe no Python 3.8 (Windows 7).
+        if guest_input and host_input and (source == Path(guest_input) or Path(guest_input) in source.parents):
             source = Path(host_input) / source.relative_to(guest_input)
         fields = [self.branch, self.reference] if self.reference else [
             str(source), self.branch, [(i.product, format(i.qty.normalize(), "f")) for i in self.items]

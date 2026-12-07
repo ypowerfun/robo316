@@ -38,3 +38,4 @@ instalador-graphon/
 !tests/fixtures/estoque_foco.png
 !tests/fixtures/estoque_cursor.png
 instalador/saida/
+instalador/win7/pacotes/

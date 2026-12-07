@@ -1,0 +1,17 @@
+# Bibliotecas do robô para Windows 7 SP1 x64 com Python 3.8.10 (versões fixas).
+# Conferidas para não importar funções exclusivas do Windows 8 ou mais novo.
+# Instaladas por preparar-win7.ps1 no computador que gera o instalador.
+openpyxl==3.1.5
+et_xmlfile==2.0.0
+pdfplumber==0.11.5
+pdfminer.six==20231228
+pypdfium2==4.30.0
+Pillow==10.4.0
+pywin32==306
+psutil==5.9.8
+comtypes==1.4.8
+# Rust 1.78+ (cryptography 43 em diante) não gera mais binários para o Windows 7.
+cryptography==42.0.8
+cffi==1.17.1
+pycparser==2.23
+charset-normalizer==3.5.3

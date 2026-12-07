@@ -29,6 +29,8 @@ git archive --format=zip -o Atualizacao-316.zip HEAD -- ":(top,glob)*.py" window
 
 Na pasta do aplicativo que já funciona, compile `instalador/Pedido316.iss` com o Inno Setup 6 (instruções em `instalador/LEIA-ME.txt`). O instalador leva o aplicativo, o ícone, os atalhos e, se existirem na pasta, `runtime` e `dados`. Ao final da instalação, `instalador/verificar-instalacao.ps1` confere Python 3.12 com tkinter, as bibliotecas e o Tesseract OCR e baixa somente o que faltar. O mesmo verificador está no menu Iniciar ("Verificar instalação…"), em `Verificar instalacao.cmd` e é oferecido pelo lançador quando o runtime ou uma biblioteca não é encontrado.
 
+Para **Windows 7 SP1 x64** há um instalador separado, em `instalador/win7` (o do Windows 10/11 continua o mesmo). No computador com Windows 10/11, `instalador/win7/preparar-win7.ps1` prepara o Python 3.8.10 com bibliotecas compatíveis, o Tesseract OCR e o Visual C++. Em seguida, `instalador/win7/Pedido316-Win7.iss` gera um instalador que roda no Windows 7 sem internet e sem PowerShell. O passo a passo está em `instalador/win7/LEIA-ME-WIN7.txt`.
+
 O lançador `Pedido Automatico 316.exe` é compilado de `windows/launcher.c` com o ícone `windows/robo.ico` (16 a 256 px):
 
 ```bash
