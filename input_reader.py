@@ -2,6 +2,7 @@
 from __future__ import annotations  # Anotações como list[...] também no Python 3.8 (Windows 7).
 import argparse
 import csv
+import itertools
 import hashlib
 import io
 import json
@@ -209,39 +210,62 @@ def distribution_orders(rows, headers, source, clients, cfg, sheet):
     return [order for orders in by_destination.values() for order in orders.values()]
 
 
+def item_row(values):
+    # A primeira linha só é item quando A, B e C já têm o formato de filial, produto e quantidade.
+    # Qualquer outro texto nela é cabeçalho, seja qual for.
+    values = list(values) + [None] * 3
+    try:
+        code(values[0], True), code(values[1]), quantity(values[2])
+    except ValueError:
+        return False
+    return True
+
+
 def sheet_orders(rows, source, clients, cfg, sheet):
     rows = iter(enumerate(rows, 1))
-    for _, values in rows:
+    for first, values in rows:
         if any(string(v) for v in values):
             break
     else:
         return []
     names = [plain(string(v)) for v in values]
-    if len(names) >= 2 and names[0] in {"FL SAIDA", "FILIAL SAIDA", "FILIAL DE SAIDA"} and names[1] in {"COD", "CODIGO"}:
+    # Distribuição (FL SAIDA, COD e as filiais de destino a partir de C) mantém a leitura própria.
+    # Pontos e espaços extras não mudam o reconhecimento: "FL. SAÍDA" e "CÓD." também servem.
+    marks = [" ".join(re.sub(r"[^0-9A-Z]+", " ", n).split()) for n in names[:2]]
+    if len(marks) == 2 and marks[0] in {"FL SAIDA", "FILIAL SAIDA", "FILIAL DE SAIDA"} and marks[1] in {"COD", "CODIGO"}:
         return distribution_orders(rows, names, source, clients, cfg, sheet)
-    aliases = {"PRODUTO": "PRODUT", "QUANTIDADE": "QTD"}
-    names = [aliases.get(n, n) for n in names]
-    used = {"FILIAL", "PRODUT", "QTD", "PEDIDO", "ATALHO"}
-    if any(names.count(n) > 1 for n in used) or not {"FILIAL", "PRODUT", "QTD"} <= set(names):
-        raise ValueError(f"{sheet}: cabeçalho esperado FILIAL;PRODUT;QTD (PEDIDO e ATALHO opcionais).")
+    # Planilha comum: a posição manda, não o texto do cabeçalho. A é a filial, B o produto e C a
+    # quantidade. PEDIDO e ATALHO continuam opcionais, pelo nome, a partir da coluna D.
+    width = len(values)
+    if item_row(values):
+        header, pending = (), [(first, values)]
+    else:
+        header, pending = names, []
+    optional = {}
+    for col, name in enumerate(header[3:], 3):
+        if name in {"PEDIDO", "ATALHO"}:
+            if name in optional:
+                raise ValueError(f"{sheet}: coluna {name} repetida no cabeçalho.")
+            optional[name] = col
     orders = {}
-    for n, values in rows:
+    for n, values in itertools.chain(pending, rows):
+        values = list(values)
         if not any(string(v) for v in values):
             continue
         try:
-            if sheet == "CSV" and any(string(cell) for cell in values[len(names):]):
+            if sheet == "CSV" and any(string(cell) for cell in values[width:]):
                 raise ValueError("Colunas além do cabeçalho. Confira o separador do CSV e as aspas nos decimais.")
-            row = dict(zip(names, values))
-            branch = code(row.get("FILIAL"), True)
-            ref = string(row.get("PEDIDO"))
-            key = shortcut(row.get("ATALHO") or cfg["atalho_inicio"])
+            cell = lambda col: values[col] if col is not None and col < len(values) else None
+            branch = code(cell(0), True)
+            ref = string(cell(optional.get("PEDIDO")))
+            key = shortcut(cell(optional.get("ATALHO")) or cfg["atalho_inicio"])
             order_key = (branch, ref)
             if order_key not in orders:
                 orders[order_key] = Order(str(source), branch, recipient(branch, clients), key, ref)
             order = orders[order_key]
             if order.start != key:
                 raise ValueError("Atalhos divergentes no mesmo pedido.")
-            order.items.append(Item(code(row.get("PRODUT")), quantity(row.get("QTD")), f"{sheet}, linha {n}"))
+            order.items.append(Item(code(cell(1)), quantity(cell(2)), f"{sheet}, linha {n}"))
         except ValueError as exc:
             raise ValueError(f"{sheet}, linha {n}: {exc}") from exc
     return list(orders.values())

@@ -201,9 +201,38 @@ def short_code_ocr(image, field, cfg, *, exact_only=False, scale=1.0, expect=Non
     y2 = min([y for y in rows if y >= h//2], default=h)
     # As colunas são medidas só entre as linhas da moldura: o rótulo acima
     # do campo não pode fazer um dígito "1" parecer borda.
-    cols = [x for x in range(w) if sum(dark(px[x, y]) for y in range(y1, y2)) > (y2-y1)*0.85]
-    x1 = max([x+1 for x in cols if x < w//2], default=0)
-    x2 = min([x for x in cols if x >= w//2], default=w)
+    def longest_run(x):
+        best = run = 0
+        for y in range(y1, y2):
+            run = run + 1 if dark(px[x, y]) else 0
+            best = max(best, run)
+        return best
+    # Moldura ou cursor: coluna quase toda escura ou com um traço contínuo mais alto que os
+    # dígitos (8 px na fonte da 316; o cursor tem a altura da linha, cerca de 13 px).
+    tall = max(11, round(11*scale))
+    cols = [x for x in range(w) if sum(dark(px[x, y]) for y in range(y1, y2)) > (y2-y1)*0.85
+            or longest_run(x) >= tall]
+    # Moldura esquerda: colunas desse tipo antes de qualquer dígito. Depois do texto, a primeira
+    # é o cursor de edição (ou a moldura direita) e o texto termina antes dela. Com um código de
+    # um dígito ("1"), o cursor cai na metade esquerda e antes era tomado pela moldura esquerda,
+    # apagando o dígito da leitura (o robô via o campo vazio e esperava a Filial NF).
+    flagged = set(cols)
+    # O relevo cinza ao lado da moldura não conta como texto.
+    text = [x for x in range(w) if not flagged & {x-1, x, x+1}
+            and sum(dark(px[x, y]) for y in range(y1, y2)) >= 2]
+    lefts = [x for x in cols if x < w//2 and not any(t < x for t in text)]
+    x1 = max(lefts, default=-1) + 1
+    after = [x for x in cols if x >= x1]
+    x2 = w
+    if after:
+        # Ampliado pelo Windows, o cursor borra a coluna vizinha ao último dígito:
+        # cortar na coluna mais escura do traço preserva o fim do dígito.
+        group = [after[0]]
+        for x in after[1:]:
+            if x != group[-1] + 1:
+                break
+            group.append(x)
+        x2 = max(group, key=lambda x: (sum(255-px[x, y] for y in range(y1, y2)), -x))
     if x2 - x1 < 3 or y2 - y1 < 3:
         return ""
     area = gray.crop((x1, y1, x2, y2))

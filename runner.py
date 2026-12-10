@@ -347,6 +347,31 @@ def header_order_number(ui, log):
         raise type(exc)(f"{exc} Última leitura do Nº Pedido: {last!r}.") from exc
 
 
+def confirm_field(ui, screen, field, value, label, log, *, stable=False):
+    """Espera o campo mostrar o valor, conferindo a leitura com o valor digitado (ex.: filial "1")."""
+    expected = ui.__dict__.setdefault("expected", {})
+    previous = expected.get(field)
+    expected[field] = value
+    last = None
+    def probe():
+        nonlocal last
+        read = ui.read(screen, field)
+        if read != last:
+            if last is not None:
+                log(f"leitura de {field}", lido=read, solicitado=value)
+            last = read
+        return read == value
+    try:
+        return ui.until(probe, label, stable=stable)
+    except TimeoutError as exc:
+        raise TimeoutError(f"{exc} Última leitura de {field}: {last!r}.") from exc
+    finally:
+        if previous is None:
+            expected.pop(field, None)
+        else:
+            expected[field] = previous
+
+
 def process_order(ui, order, branch, nf, cfg, history, report, log):
     flow = ui.flow
     tabs, dialogs = flow["abas"], flow["dialogos"]
@@ -368,7 +393,7 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
         if ui.sample(lambda: ui.read(header, field), f"leitura de {field}") != value:
             ui.write(header, field, value, combo=field == "tipo_venda")
             ui.key(header, "TAB")
-            ui.until(lambda: ui.read(header, field) == value, f"{field} atualizado", stable=True)
+            confirm_field(ui, header, field, value, f"{field} atualizado", log, stable=True)
     ui.freight_anchor = None
     with ui.follow_window("pedido"):
         select_freight(ui, dialogs["frete"], log)
@@ -378,7 +403,7 @@ def process_order(ui, order, branch, nf, cfg, history, report, log):
     ui.until(lambda: ui.header_recipient(order.recipient), "destinatário antes de abrir Itens")
     for field, expected in [("filial", branch), ("filial_nf", nf),
                             ("tipo_venda", cfg["tipo_venda"]), ("transportadora", cfg["transportadora"])]:
-        ui.until(lambda: ui.read(header, field) == expected, f"{field} = {expected}")
+        confirm_field(ui, header, field, expected, f"{field} = {expected}", log)
     expected = header_order_number(ui, log)
     log("abrindo Itens", atalho=tabs["itens"])
     ui.key(header, tabs["itens"])

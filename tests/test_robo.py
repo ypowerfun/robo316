@@ -43,10 +43,11 @@ class Inputs(unittest.TestCase):
             path = Path(folder)/"itens.xlsx"
             book = Workbook()
             ws = book.active
+            # A posição manda: o texto do cabeçalho (aqui trocado) não muda a leitura.
             ws.append(["PRODUT", "FILIAL", "QTD", "ATALHO"])
-            ws.append(["000123", "58", 1.5, "F4"])
-            ws.append(["494", "1A", 2, "F2"])
-            ws.append(["000124", "58", "2,000000", "F4"])
+            ws.append(["58", "000123", 1.5, "F4"])
+            ws.append(["1A", "494", 2, "F2"])
+            ws.append(["58", "000124", "2,000000", "F4"])
             book.save(path)
             a, b = read_batch([path])
             self.assertEqual((a.recipient, a.start, a.observation), ("90001", "F4", ""))

@@ -41,6 +41,25 @@ class CodigosDoCabecalho(unittest.TestCase):
                 with self.subTest(field=name):
                     self.assertEqual(short_code_ocr(field(image, name), name, cfg), value)
 
+    def test_filial_de_um_digito_com_o_cursor_depois(self):
+        # Filial "1": o cursor de edição logo após o dígito cai na metade esquerda do campo e
+        # era tomado pela moldura esquerda. A leitura saía vazia e o robô esperava a Filial NF.
+        from PIL import ImageDraw
+        cfg = settings()
+        with Image.open(FIXTURES/"cabecalho_codigos_graphon.png") as image:
+            image = image.convert("RGB")
+        l, t = (v-o for v, o in zip(workflow()["telas"]["cabecalho"]["campos"]["filial"][:2], ORIGIN))
+        for caret in (None, 0, 1, 2):
+            one = image.copy()
+            draw = ImageDraw.Draw(one)
+            draw.rectangle((l+10, t+8, l+17, t+15), fill="white")  # apaga o "2" de "12"
+            if caret is not None:
+                draw.line((l+9+caret, t+5, l+9+caret, t+17), fill="black")
+            for name in ("filial", "filial_nf"):
+                for dx, dy in ((0, 0), (1, 1), (-2, -2), (2, -1)):
+                    with self.subTest(field=name, caret=caret, offset=(dx, dy)):
+                        self.assertEqual(short_code_ocr(field(one, "filial", dx, dy), name, cfg), "1")
+
     def test_campo_vazio(self):
         blank = Image.new("RGB", (22, 19), "white")
         self.assertEqual(short_code_ocr(blank, "filial", settings()), "")
